@@ -81,6 +81,11 @@ test("dependency override policy preserves fork security pins and frozen upstrea
     "glob@>=13.0.0 <14.0.2": "14.0.3",
     "minimatch@>=10.0.0 <11.0.1": "11.0.3",
     "zod@>=4.0.0 <4.6.6": "4.6.7",
+    // Critical/high advisory pins: GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-r292-9mhp-454m (tar 7).
+    "proxy-addr@<2.0.8": "2.0.8",
+    "tar@>=7.0.0 <7.5.21": "7.5.21",
+    // Drops the unused optional drizzle-orm peer that pulled tar 6.2.1 (GHSA-23hp-3jrh-7fpw).
+    sqlite3: "-",
     react: "^19.2.7",
     "react-dom": "^19.2.7",
     lexical: "0.46.0",
