@@ -23,7 +23,6 @@ import type {
   BudgetWindowKind,
 } from "@paperclipai/shared";
 import { notFound, unprocessable } from "../errors.js";
-import { sumEstimatedSubscriptionCents } from "./usage-cost-estimates.js";
 import { logActivity } from "./activity-log.js";
 
 type ScopeRecord = {
@@ -157,27 +156,14 @@ async function computeObservedAmount(
     conditions.push(lt(costEvents.occurredAt, end));
   }
 
-  const [[row], estimatedCents] = await Promise.all([
-    db
-      .select({
-        total: sql<number>`coalesce(sum(${costEvents.costCents}), 0)::double precision`,
-      })
-      .from(costEvents)
-      .where(and(...conditions)),
-    // Effective observed spend = billed cents + the usage-derived estimate
-    // for subscription-included runs, which the ledger deliberately bills at
-    // 0. Without the estimate, budget policies never trigger on
-    // subscription-auth fleets and the whole guard is vacuous.
-    sumEstimatedSubscriptionCents(db, {
-      companyId: policy.companyId,
-      agentId: policy.scopeType === "agent" ? policy.scopeId : null,
-      projectId: policy.scopeType === "project" ? policy.scopeId : null,
-      from: windowed ? start : undefined,
-      to: windowed ? end : undefined,
-    }),
-  ]);
+  const [row] = await db
+    .select({
+      total: sql<number>`coalesce(sum(${costEvents.costCents}), 0)::double precision`,
+    })
+    .from(costEvents)
+    .where(and(...conditions));
 
-  return Number(row?.total ?? 0) + estimatedCents;
+  return Number(row?.total ?? 0);
 }
 
 function buildApprovalPayload(input: {

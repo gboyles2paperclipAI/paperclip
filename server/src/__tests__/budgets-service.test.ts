@@ -100,8 +100,6 @@ describe("budgetService", () => {
     const dbStub = createDbStub([
       [policy],
       [{ total: 150 }],
-      // usage-derived subscription estimate (computeObservedAmount's second query)
-      [{ estimated: 0 }],
       [],
       [{
         companyId: "company-1",
@@ -199,8 +197,6 @@ describe("budgetService", () => {
       [],
       [agentPolicy],
       [{ total: 120 }],
-      // usage-derived subscription estimate (computeObservedAmount's second query)
-      [{ estimated: 0 }],
     ]);
 
     const service = budgetService(dbStub.db as any);
@@ -258,8 +254,6 @@ describe("budgetService", () => {
         windowKind: "calendar_month_utc",
       }],
       [{ total: 150 }],
-      // usage-derived subscription estimate (computeObservedAmount's second query)
-      [{ estimated: 0 }],
     ]);
 
     const service = budgetService(dbStub.db as any);
@@ -306,8 +300,6 @@ describe("budgetService", () => {
         amount: 100,
       }],
       [{ total: 120 }],
-      // usage-derived subscription estimate (computeObservedAmount's second query)
-      [{ estimated: 0 }],
       [{ id: "approval-1", status: "approved" }],
       [{
         companyId: "company-1",

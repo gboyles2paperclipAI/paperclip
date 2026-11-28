@@ -244,9 +244,10 @@ describeEmbeddedPostgres("dashboard service", () => {
 
     expect(summary.costs.monthBilledCents).toBe(500);
     expect(summary.costs.monthEstimatedCents).toBe(1234);
-    expect(summary.costs.monthSpendCents).toBe(1734);
+    expect(summary.costs.estimatedSubscriptionCents).toBe(1234);
+    expect(summary.costs.monthSpendCents).toBe(500);
     expect(summary.costs.monthBudgetCents).toBe(50_000);
-    expect(summary.costs.monthUtilizationPercent).toBeCloseTo((1734 / 50_000) * 100, 2);
+    expect(summary.costs.monthUtilizationPercent).toBeCloseTo((500 / 50_000) * 100, 2);
   });
 
   it("separates recovered restart kills from true failures and breaks failures down by error code", async () => {

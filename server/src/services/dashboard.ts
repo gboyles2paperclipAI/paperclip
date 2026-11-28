@@ -97,15 +97,11 @@ export function dashboardService(db: Db) {
               gte(costEvents.occurredAt, monthStart),
             ),
           ),
-        // Subscription-auth fleets bill zero marginal dollars, so the ledger
-        // sum alone reads 0 while agents run all day. Fold in the
-        // usage-derived estimate so the budget surface reflects real
-        // consumption (see usage-cost-estimates.ts).
         sumEstimatedSubscriptionCents(db, { companyId, from: monthStart }),
       ]);
 
       const monthBilledCents = Number(monthSpend);
-      const monthSpendCents = monthBilledCents + monthEstimatedCents;
+      const monthSpendCents = monthBilledCents;
       // Per-day run breakdown. A run is "recovered" when its retry chain later
       // succeeded (recovered_runs = all ancestors of a succeeded retry), so a
       // restart-killed run whose retry succeeded is pulled out of the headline
@@ -201,6 +197,7 @@ export function dashboardService(db: Db) {
           monthSpendCents,
           monthBilledCents,
           monthEstimatedCents,
+          estimatedSubscriptionCents: monthEstimatedCents,
           monthBudgetCents: company.budgetMonthlyCents,
           monthUtilizationPercent: Number(utilization.toFixed(2)),
         },

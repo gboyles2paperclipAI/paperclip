@@ -248,10 +248,13 @@ export function Companies() {
                 <div className="flex items-center gap-1.5 tabular-nums">
                   <DollarSign className="h-3.5 w-3.5" />
                   <span>
-                    {formatCents(company.spentMonthlyCents)}
+                    {formatCents(company.spentMonthlyCents)} billed
                     {company.budgetMonthlyCents > 0
                       ? <> / {formatCents(company.budgetMonthlyCents)} <span className="text-xs">({budgetPct}%)</span></>
                       : <span className="text-xs ml-1">Unlimited budget</span>}
+                    {company.estimatedSubscriptionCents !== undefined
+                      ? ` · ${formatCents(company.estimatedSubscriptionCents)} subscription estimate`
+                      : null}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 ml-auto">

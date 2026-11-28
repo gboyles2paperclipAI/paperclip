@@ -938,6 +938,13 @@ Board can at any time:
 
 ## 13.2 Enforcement Rules
 
+- Company, agent, and project policy thresholds use billed cents only: the sum
+  of `cost_events.cost_cents` in the policy window. Subscription-included usage
+  estimates do not trigger warnings, hard stops, incidents, or invocation blocks.
+  Metered API event costs count in full.
+- Cost summaries and dashboard responses expose subscription usage estimates
+  separately as `estimatedSubscriptionCents`; spend and budget utilization
+  fields remain billed-only.
 - soft alert default threshold: 80%
 - hard limit: at 100%, trigger:
   - set agent status to `paused`

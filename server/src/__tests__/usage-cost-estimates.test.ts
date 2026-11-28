@@ -11,6 +11,7 @@ import {
   costEvents,
   createDb,
   heartbeatRuns,
+  projects,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -47,6 +48,7 @@ describeEmbeddedPostgres("usage-derived subscription cost estimates", () => {
     await db.delete(approvals);
     await db.delete(costEvents);
     await db.delete(heartbeatRuns);
+    await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
   });
@@ -213,7 +215,7 @@ describeEmbeddedPostgres("usage-derived subscription cost estimates", () => {
     expect(estimated).toBe(1000);
   });
 
-  it("persists estimate-inclusive month spend to the agent and company columns on createEvent", async () => {
+  it("persists billed-only month spend to the agent and company columns on createEvent", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const runId = await seedRun(companyId, agentId, {
       inputTokens: 100,
@@ -248,12 +250,21 @@ describeEmbeddedPostgres("usage-derived subscription cost estimates", () => {
       .where(eq(companies.id, companyId))
       .then((rows) => rows[0]);
 
-    expect(agentRow?.spentMonthlyCents).toBe(1234);
-    expect(companyRow?.spentMonthlyCents).toBe(1234);
+    expect(agentRow?.spentMonthlyCents).toBe(0);
+    expect(companyRow?.spentMonthlyCents).toBe(0);
+
+    const summary = await costs.summary(companyId);
+    expect(summary).toMatchObject({
+      spendCents: 0,
+      estimatedSubscriptionCents: 1234,
+      utilizationPercent: 0,
+    });
   });
 
-  it("budget hard stop triggers on estimated subscription spend and stamps the pause", async () => {
+  it("uses billed cents for company, agent, and project hard stops", async () => {
     const { companyId, agentId } = await seedCompanyAndAgent();
+    const projectId = randomUUID();
+    await db.insert(projects).values({ id: projectId, companyId, name: "Budget project", status: "active" });
     const runId = await seedRun(companyId, agentId, {
       inputTokens: 100,
       outputTokens: 50,
@@ -261,23 +272,30 @@ describeEmbeddedPostgres("usage-derived subscription cost estimates", () => {
       billingType: "subscription_included",
     });
 
-    await db.insert(budgetPolicies).values({
-      companyId,
-      scopeType: "agent",
-      scopeId: agentId,
-      metric: "billed_cents",
-      windowKind: "calendar_month_utc",
-      amount: 1000,
-      warnPercent: 80,
-      notifyEnabled: true,
-      hardStopEnabled: true,
-      isActive: true,
-    });
+    await db.insert(budgetPolicies).values(
+      ([
+        ["company", companyId],
+        ["agent", agentId],
+        ["project", projectId],
+      ] as const).map(([scopeType, scopeId]) => ({
+        companyId,
+        scopeType,
+        scopeId,
+        metric: "billed_cents" as const,
+        windowKind: "calendar_month_utc" as const,
+        amount: 1000,
+        warnPercent: 80,
+        notifyEnabled: true,
+        hardStopEnabled: true,
+        isActive: true,
+      })),
+    );
 
     const costs = costService(db);
     await costs.createEvent(companyId, {
       heartbeatRunId: runId,
       agentId,
+      projectId,
       provider: "anthropic",
       biller: "anthropic",
       billingType: "subscription_included",
@@ -299,14 +317,45 @@ describeEmbeddedPostgres("usage-derived subscription cost estimates", () => {
       .where(eq(agents.id, agentId))
       .then((rows) => rows[0]);
 
-    expect(agentRow?.status).toBe("paused");
-    expect(agentRow?.pauseReason).toBe("budget");
-    expect(agentRow?.pausedAt).toBeInstanceOf(Date);
+    expect(agentRow?.status).toBe("idle");
+    expect(agentRow?.pauseReason).toBeNull();
+    expect(agentRow?.pausedAt).toBeNull();
 
     const incidents = await db
       .select()
       .from(budgetIncidents)
       .where(eq(budgetIncidents.companyId, companyId));
-    expect(incidents.some((incident) => incident.thresholdType === "hard")).toBe(true);
+    expect(incidents).toHaveLength(0);
+
+    const { budgetService } = await import("../services/budgets.ts");
+    expect(await budgetService(db).getInvocationBlock(companyId, agentId, { projectId })).toBeNull();
+
+    await costs.createEvent(companyId, {
+      agentId,
+      projectId,
+      provider: "anthropic",
+      biller: "anthropic",
+      billingType: "metered_api",
+      model: "claude-test",
+      inputTokens: 100,
+      cachedInputTokens: 0,
+      outputTokens: 50,
+      costCents: 1200,
+      occurredAt: new Date(),
+    });
+
+    expect(await costs.summary(companyId)).toMatchObject({
+      spendCents: 1200,
+      estimatedSubscriptionCents: 1234,
+    });
+    const hardIncidents = await db.select().from(budgetIncidents).where(eq(budgetIncidents.companyId, companyId));
+    expect(hardIncidents.filter((incident) => incident.thresholdType === "hard")).toHaveLength(3);
+    expect(hardIncidents.filter((incident) => incident.thresholdType === "hard").map((incident) => incident.amountObserved)).toEqual([1200, 1200, 1200]);
+    const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
+    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+    const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
+    expect(company?.pauseReason).toBe("budget");
+    expect(agent?.pauseReason).toBe("budget");
+    expect(project?.pauseReason).toBe("budget");
   });
 });

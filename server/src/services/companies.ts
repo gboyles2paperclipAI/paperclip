@@ -166,7 +166,12 @@ export function companyService(db: Db) {
     companyIds: string[],
     database: Pick<Db, "select"> = db,
   ) {
-    if (companyIds.length === 0) return new Map<string, number>();
+    if (companyIds.length === 0) {
+      return {
+        billedByCompanyId: new Map<string, number>(),
+        estimatedByCompanyId: new Map<string, number>(),
+      };
+    }
     const { start, end } = currentUtcMonthWindow();
     const [rows, estimatedByCompanyId] = await Promise.all([
       database
@@ -183,28 +188,27 @@ export function companyService(db: Db) {
           ),
         )
         .groupBy(costEvents.companyId),
-      // Subscription-included runs bill zero ledger dollars; fold in the
-      // usage-derived estimate so company month spend reflects real
-      // consumption (see usage-cost-estimates.ts).
+      // Keep subscription usage visible without adding it to billed spend.
       sumEstimatedSubscriptionCentsByCompany(database, { companyIds, from: start, to: end }),
     ]);
-    const spendByCompanyId = new Map(
+    const billedByCompanyId = new Map(
       rows.map((row) => [row.companyId, Number(row.spentMonthlyCents ?? 0)]),
     );
-    for (const [companyId, estimated] of estimatedByCompanyId) {
-      spendByCompanyId.set(companyId, (spendByCompanyId.get(companyId) ?? 0) + estimated);
-    }
-    return spendByCompanyId;
+    return { billedByCompanyId, estimatedByCompanyId };
   }
 
   async function hydrateCompanySpend<T extends { id: string; spentMonthlyCents: number }>(
     rows: T[],
     database: Pick<Db, "select"> = db,
   ) {
-    const spendByCompanyId = await getMonthlySpendByCompanyIds(rows.map((row) => row.id), database);
+    const { billedByCompanyId, estimatedByCompanyId } = await getMonthlySpendByCompanyIds(
+      rows.map((row) => row.id),
+      database,
+    );
     return rows.map((row) => ({
       ...row,
-      spentMonthlyCents: spendByCompanyId.get(row.id) ?? 0,
+      spentMonthlyCents: billedByCompanyId.get(row.id) ?? 0,
+      estimatedSubscriptionCents: estimatedByCompanyId.get(row.id) ?? 0,
     }));
   }
 

@@ -53,12 +53,12 @@ describe("monthly spend hydration", () => {
       updatedAt: new Date(),
     };
     // list() then Promise.all(billed, estimate). Rows carry both billed and
-    // estimate fields so either microtask order still hydrates 420 + 0.
+    // estimate fields so either microtask order still hydrates both amounts.
     const liveSpendRow = {
       ...companyRow,
       companyId: "company-1",
       spentMonthlyCents: 420,
-      estimated: 0,
+      estimated: 1234,
     };
     const dbStub = createSelectSequenceDb([
       [companyRow],
@@ -70,6 +70,7 @@ describe("monthly spend hydration", () => {
     const [company] = await companies.list();
 
     expect(company.spentMonthlyCents).toBe(420);
+    expect(company.estimatedSubscriptionCents).toBe(1234);
   });
 
   it("recomputes agent spentMonthlyCents from the current utc month instead of returning stale stored values", async () => {
@@ -100,7 +101,7 @@ describe("monthly spend hydration", () => {
       ...agentRow,
       agentId: "agent-1",
       spentMonthlyCents: 175,
-      estimated: 0,
+      estimated: 1234,
     };
     const dbStub = createSelectSequenceDb([
       [agentRow],
@@ -113,5 +114,6 @@ describe("monthly spend hydration", () => {
     const agent = await agents.getById("agent-1");
 
     expect(agent?.spentMonthlyCents).toBe(175);
+    expect(agent?.estimatedSubscriptionCents).toBe(1234);
   });
 });

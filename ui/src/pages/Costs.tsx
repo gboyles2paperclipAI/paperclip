@@ -582,9 +582,9 @@ export function Costs() {
 
           <div className="grid gap-3 lg:grid-cols-4">
             <MetricTile
-              label="Inference spend"
+              label="Billed inference spend"
               value={formatCents(spendData?.summary.spendCents ?? 0)}
-              subtitle={`${formatTokens(inferenceTokenTotal)} tokens across request-scoped events`}
+              subtitle={`${formatTokens(inferenceTokenTotal)} tokens · ${formatCents(spendData?.summary.estimatedSubscriptionCents ?? 0)} subscription estimate`}
               icon={DollarSign}
             />
             <MetricTile

@@ -8,15 +8,13 @@ import { costEvents, heartbeatRuns } from "@paperclipai/db";
  * The billing ledger (`cost_events.cost_cents`) records ACTUAL billed dollars,
  * and `subscription_included` usage bills zero marginal dollars by design
  * (doc/plans/2026-03-14-billing-ledger-and-reporting.md). On a fleet that runs
- * entirely on subscription auth this makes every budget surface — dashboard
- * month spend, per-agent/company `spentMonthlyCents`, and budget policy
- * enforcement — permanently zero while real usage happens, so budget guards
- * are vacuous.
+ * entirely on subscription auth this makes billed spend zero while runs still
+ * consume tokens. Budget enforcement intentionally uses billed cents only.
  *
  * Adapters still report a usage-derived cost estimate for those runs
  * (`heartbeat_runs.usage_json.costUsd`). These helpers roll that estimate up
- * so budget surfaces can report effective spend = billed cents + estimated
- * subscription cents, without changing the ledger's billed-dollar semantics.
+ * so reporting surfaces can show estimated subscription usage separately
+ * from billed cents, without changing the ledger's billed-dollar semantics.
  *
  * Scope rules that keep billed and estimated cents disjoint (no double
  * counting):

@@ -103,6 +103,8 @@ export interface Agent {
   defaultEnvironmentId?: string | null;
   budgetMonthlyCents: number;
   spentMonthlyCents: number;
+  /** Usage-derived estimate for subscription-included runs, separate from billed spend. */
+  estimatedSubscriptionCents?: number;
   pauseReason: PauseReason | null;
   pausedAt: Date | null;
   errorReason?: string | null;

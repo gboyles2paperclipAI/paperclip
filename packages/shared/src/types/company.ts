@@ -11,6 +11,8 @@ export interface Company {
   issueCounter: number;
   budgetMonthlyCents: number;
   spentMonthlyCents: number;
+  /** Usage-derived estimate for subscription-included runs, separate from billed spend. */
+  estimatedSubscriptionCents?: number;
   attachmentMaxBytes: number;
   defaultResponsibleUserId: string | null;
   requireBoardApprovalForNewAgents: boolean;
