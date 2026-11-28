@@ -41,25 +41,13 @@ async function getMonthlySpendTotal(
   if (scope.agentId) {
     conditions.push(eq(costEvents.agentId, scope.agentId));
   }
-  const [[row], estimatedCents] = await Promise.all([
-    db
-      .select({
-        total: sumAsNumber(costEvents.costCents),
-      })
-      .from(costEvents)
-      .where(and(...conditions)),
-    // Effective month spend = billed cents + usage-derived estimate for
-    // subscription-included runs, which the ledger deliberately bills at 0.
-    // Without the estimate, subscription-auth fleets persist
-    // spentMonthlyCents = 0 forever and budget surfaces are vacuous.
-    sumEstimatedSubscriptionCents(db, {
-      companyId: scope.companyId,
-      agentId: scope.agentId ?? null,
-      from: start,
-      to: end,
-    }),
-  ]);
-  return Number(row?.total ?? 0) + estimatedCents;
+  const [row] = await db
+    .select({
+      total: sumAsNumber(costEvents.costCents),
+    })
+    .from(costEvents)
+    .where(and(...conditions));
+  return Number(row?.total ?? 0);
 }
 
 export function costService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
@@ -128,12 +116,20 @@ export function costService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
       if (range?.to) conditions.push(lte(costEvents.occurredAt, range.to));
 
-      const [{ total }] = await db
-        .select({
-          total: sumAsNumber(costEvents.costCents),
-        })
-        .from(costEvents)
-        .where(and(...conditions));
+      const [[{ total }], estimatedSubscriptionCents] = await Promise.all([
+        db
+          .select({
+            total: sumAsNumber(costEvents.costCents),
+          })
+          .from(costEvents)
+          .where(and(...conditions)),
+        // The billed query includes `to`; the estimate helper uses [from, to).
+        sumEstimatedSubscriptionCents(db, {
+          companyId,
+          from: range?.from,
+          to: range?.to ? new Date(range.to.getTime() + 1) : undefined,
+        }),
+      ]);
 
       const spendCents = Number(total);
       const utilization =
@@ -144,6 +140,7 @@ export function costService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       return {
         companyId,
         spendCents,
+        estimatedSubscriptionCents,
         budgetCents: company.budgetMonthlyCents,
         utilizationPercent: Number(utilization.toFixed(2)),
       };

@@ -405,7 +405,12 @@ export function agentService(db: Db) {
   }
 
   async function getMonthlySpendByAgentIds(companyId: string, agentIds: string[]) {
-    if (agentIds.length === 0) return new Map<string, number>();
+    if (agentIds.length === 0) {
+      return {
+        billedByAgentId: new Map<string, number>(),
+        estimatedByAgentId: new Map<string, number>(),
+      };
+    }
     const { start, end } = currentUtcMonthWindow();
     const [rows, estimatedByAgentId] = await Promise.all([
       db
@@ -423,28 +428,24 @@ export function agentService(db: Db) {
           ),
         )
         .groupBy(costEvents.agentId),
-      // Subscription-included runs bill zero ledger dollars; fold in the
-      // usage-derived estimate so per-agent month spend reflects real
-      // consumption (see usage-cost-estimates.ts).
+      // Keep subscription usage visible without adding it to billed spend.
       sumEstimatedSubscriptionCentsByAgent(db, { companyId, agentIds, from: start, to: end }),
     ]);
-    const spendByAgentId = new Map(
+    const billedByAgentId = new Map(
       rows.map((row) => [row.agentId, Number(row.spentMonthlyCents ?? 0)]),
     );
-    for (const [agentId, estimated] of estimatedByAgentId) {
-      spendByAgentId.set(agentId, (spendByAgentId.get(agentId) ?? 0) + estimated);
-    }
-    return spendByAgentId;
+    return { billedByAgentId, estimatedByAgentId };
   }
 
   async function hydrateAgentSpend<T extends { id: string; companyId: string; spentMonthlyCents: number }>(rows: T[]) {
     const agentIds = rows.map((row) => row.id);
     const companyId = rows[0]?.companyId;
     if (!companyId || agentIds.length === 0) return rows;
-    const spendByAgentId = await getMonthlySpendByAgentIds(companyId, agentIds);
+    const { billedByAgentId, estimatedByAgentId } = await getMonthlySpendByAgentIds(companyId, agentIds);
     return rows.map((row) => ({
       ...row,
-      spentMonthlyCents: spendByAgentId.get(row.id) ?? 0,
+      spentMonthlyCents: billedByAgentId.get(row.id) ?? 0,
+      estimatedSubscriptionCents: estimatedByAgentId.get(row.id) ?? 0,
     }));
   }
 

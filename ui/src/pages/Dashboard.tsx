@@ -284,13 +284,14 @@ export function Dashboard() {
             <MetricCard
               icon={DollarSign}
               value={formatCents(data.costs.monthSpendCents)}
-              label="Month Spend"
+              label="Month Billed"
               to="/costs"
               description={
                 <span>
                   {data.costs.monthBudgetCents > 0
                     ? `${data.costs.monthUtilizationPercent}% of ${formatCents(data.costs.monthBudgetCents)} budget`
                     : "Unlimited budget"}
+                  {` · ${formatCents(data.costs.estimatedSubscriptionCents ?? data.costs.monthEstimatedCents)} subscription estimate`}
                 </span>
               }
             />
