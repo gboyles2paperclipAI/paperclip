@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { validate } from "../middleware/validate.js";
 
 const SENTINEL = "FAKEVAL-not-a-secret-7f3a";
+const QUERY_SENTINEL = "FAKEVAL-query-436f";
+const ERROR_SENTINEL = "FAKEVAL-error-262b";
 const MASK = "[REDACTED]";
 const ID = "741e6402-6654-478b-b4e7-749fd4f0673a";
 const CREATE = `/api/companies/${ID}/secrets`;
@@ -28,7 +30,9 @@ vi.mock("../services/index.js", () => ({
 vi.mock("../telemetry.js", () => ({ getTelemetryClient: () => null }));
 
 function fail(): never {
-  throw new Error("simulated service failure");
+  throw Object.assign(new Error(`simulated service failure: ${ERROR_SENTINEL}`, {
+    cause: new Error(ERROR_SENTINEL),
+  }), { name: "DrizzleQueryError", params: [ERROR_SENTINEL] });
 }
 
 let logDir: string;
@@ -87,31 +91,34 @@ afterAll(async () => {
 });
 
 async function logRequest(method: "post" | "patch", url: string, body: object, status: number) {
-  const tag = `logCase=${++requestId}`;
-  const taggedUrl = `${url}${url.includes("?") ? "&" : "?"}${tag}`;
-  await request(app)[method](taggedUrl).send(body).expect(status);
-  const messageSuffix = `${tag} ${status}`;
-  const props = records.find((record) => String(record.msg).includes(messageSuffix));
+  const id = ++requestId;
+  await request(app)[method](url).send(body).expect(status);
+  const props = records.find((record) => (record.req as { id?: number })?.id === id);
   expect(props).toBeDefined();
   logger.flush();
   const line = await vi.waitFor(async () => {
     const contents = await readFile(path.join(logDir, "server.log"), "utf8");
-    const match = contents.split("\n").find((entry) => entry.includes(messageSuffix));
-    if (!match) throw new Error(`No log line for ${taggedUrl}`);
+    const match = contents.split("\n").find((entry) => entry.includes(`"id":${id},`));
+    if (!match) throw new Error(`No log line for request ${id}`);
     return match;
   }, { timeout: 5_000 });
-  expect.soft(JSON.stringify(props)).not.toContain(SENTINEL);
-  expect.soft(line).not.toContain(SENTINEL);
+  for (const value of [SENTINEL, QUERY_SENTINEL, ERROR_SENTINEL]) {
+    expect.soft(JSON.stringify(props)).not.toContain(value);
+    expect.soft(line).not.toContain(value);
+  }
   return props!;
 }
 
 describe("HTTP error log redaction", () => {
   it("T1 omits the failed secret create body with an error context and keeps query metadata", async () => {
-    const props = await logRequest("post", `${CREATE}?q=keep&password=example-query-value`, {
+    const props = await logRequest("post", `${CREATE}?q=keep&password=${QUERY_SENTINEL}`, {
       name: "test secret",
       value: SENTINEL,
     }, 500);
-    expect(props).toHaveProperty("errorContext");
+    expect(props.errorContext).toEqual({ type: "DrizzleQueryError" });
+    expect(props).not.toHaveProperty("err");
+    expect(props.req).toMatchObject({ url: "/companies/:companyId/secrets" });
+    expect(props.msg).toBe("POST /companies/:companyId/secrets 500");
     expect(props).not.toHaveProperty("reqBody");
     expect(props.reqParams).toEqual({});
     expect(props.reqQuery).toMatchObject({ q: "keep", password: MASK });
@@ -136,6 +143,9 @@ describe("HTTP error log redaction", () => {
     expect(props.reqBody).toMatchObject({
       adapterConfig: { env: { FOO: { type: "plain", value: MASK } } },
     });
+    expect(props.req).toMatchObject({ url: "/api/agents/:id" });
+    expect(props.errorContext).toEqual({ type: "DrizzleQueryError" });
+    expect(props).not.toHaveProperty("err");
   });
 
   it("T5 masks a legacy agent env binding string", async () => {
@@ -221,13 +231,15 @@ describe("HTTP error log redaction", () => {
   });
 
   it("omits the body for a mixed-case secret segment on an unmatched path", async () => {
-    const props = await logRequest("post", "/api/missing/SeCrEt-value", { value: SENTINEL }, 404);
+    const props = await logRequest("post", `/api/missing/SeCrEt-${SENTINEL}?password=${QUERY_SENTINEL}`, { value: SENTINEL }, 404);
     expect(props).not.toHaveProperty("reqBody");
+    expect(props.req).toMatchObject({ url: "(unmatched route)" });
   });
 
   it("omits the body for a successful secret request", async () => {
-    const props = await logRequest("post", "/api/SeCrEt-check", { value: SENTINEL }, 200);
+    const props = await logRequest("post", `/api/SeCrEt-check?password=${QUERY_SENTINEL}`, { value: SENTINEL }, 200);
     expect(props).not.toHaveProperty("reqBody");
+    expect(props.msg).toBe("POST /api/SeCrEt-check 200");
   });
 
   it("masks nested plain objects and case-insensitive env maps and keeps ordinary values", async () => {

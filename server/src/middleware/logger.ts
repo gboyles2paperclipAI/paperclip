@@ -52,6 +52,23 @@ export const logger = pino({
 type HttpLogRequest = IncomingMessage &
   Partial<Pick<Request, "originalUrl" | "body" | "params" | "query" | "route">>;
 
+const HTTP_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "DrizzleQueryError",
+  "HttpError",
+  "RangeError",
+  "SyntaxError",
+  "TypeError",
+]);
+
+function httpRouteLabel(req: HttpLogRequest): string {
+  const path: unknown = req.route?.path;
+  return typeof path === "string" ? path : "(unmatched route)";
+}
+
+function httpLogMessage(req: HttpLogRequest, res: ServerResponse): string {
+  return `${req.method} ${httpRouteLabel(req)} ${res.statusCode}`;
+}
+
 export function buildHttpErrorLogProps(
   req: HttpLogRequest,
   res: ServerResponse & { __errorContext?: ErrorContext },
@@ -64,8 +81,9 @@ export function buildHttpErrorLogProps(
     /^\/api\/cli-auth\/challenges\/[^/]+\/(approve|cancel)\/?$/.test(pathname);
   const ctx = res.__errorContext;
   if (ctx) {
+    const name = ctx.error.name;
     return {
-      errorContext: ctx.error,
+      errorContext: { type: name && HTTP_ERROR_TYPES.has(name) ? name : "Error" },
       ...(omitBody ? {} : { reqBody: redactSensitive(ctx.reqBody) }),
       reqParams: redactSensitive(ctx.reqParams),
       reqQuery: redactSensitive(ctx.reqQuery),
@@ -89,8 +107,19 @@ export function buildHttpErrorLogProps(
   return props;
 }
 
-export const httpLogger = pinoHttp({
+export const httpLogger = pinoHttp<HttpLogRequest>({
   logger,
+  // Serialize the request at completion, when Express has set the route template.
+  quietResLogger: true,
+  wrapSerializers: false,
+  serializers: {
+    req(req: HttpLogRequest) {
+      return { id: req.id, method: req.method, url: httpRouteLabel(req) };
+    },
+    res(res: ServerResponse) {
+      return { statusCode: res.statusCode };
+    },
+  },
   customLogLevel(_req, res, err) {
     if (shouldSilenceHttpSuccessLog(_req.method, _req.url, res.statusCode)) {
       return "silent";
@@ -99,13 +128,14 @@ export const httpLogger = pinoHttp({
     if (res.statusCode >= 400) return "warn";
     return "info";
   },
-  customSuccessMessage(req, res) {
-    return `${req.method} ${req.url} ${res.statusCode}`;
+  customSuccessObject(req, res, { responseTime }) {
+    return { req, res, responseTime };
   },
-  customErrorMessage(req, res, err) {
-    const ctx = (res as any).__errorContext;
-    const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${req.url} ${res.statusCode} — ${errMsg}`;
+  customErrorObject(req, res, _err, { responseTime }) {
+    // Pino's default error record includes the original exception.
+    return { req, res, responseTime };
   },
+  customSuccessMessage: httpLogMessage,
+  customErrorMessage: httpLogMessage,
   customProps: buildHttpErrorLogProps,
 });
