@@ -1,11 +1,13 @@
 import path from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Request } from "express";
 import fs from "node:fs";
 import pino from "pino";
 import { pinoHttp } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
 import { shouldSilenceHttpSuccessLog } from "./http-log-policy.js";
-import { redactSensitive } from "./redact-sensitive.js";
+import type { ErrorContext } from "./error-handler.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -46,8 +48,52 @@ export const logger = pino({
   ],
 }));
 
-export const httpLogger = pinoHttp({
+type HttpLogRequest = IncomingMessage &
+  Partial<Pick<Request, "route">>;
+
+const HTTP_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "DrizzleQueryError",
+  "HttpError",
+  "RangeError",
+  "SyntaxError",
+  "TypeError",
+]);
+
+function httpRouteLabel(req: HttpLogRequest): string {
+  const path: unknown = req.route?.path;
+  return typeof path === "string" ? path : "(unmatched route)";
+}
+
+function httpLogMessage(req: HttpLogRequest, res: ServerResponse): string {
+  return `${req.method} ${httpRouteLabel(req)} ${res.statusCode}`;
+}
+
+function httpErrorLogObject(
+  req: HttpLogRequest,
+  res: ServerResponse & { __errorContext?: ErrorContext },
+) {
+  const name = res.__errorContext?.error.name;
+  // The serializers supply only request ID, method, route template and status.
+  return {
+    req,
+    res,
+    errorContext: { type: name && HTTP_ERROR_TYPES.has(name) ? name : "Error" },
+  };
+}
+
+export const httpLogger = pinoHttp<HttpLogRequest>({
   logger,
+  // Serialize the request at completion, when Express has set the route template.
+  quietResLogger: true,
+  wrapSerializers: false,
+  serializers: {
+    req(req: HttpLogRequest) {
+      return { id: req.id, method: req.method, url: httpRouteLabel(req) };
+    },
+    res(res: ServerResponse) {
+      return { statusCode: res.statusCode };
+    },
+  },
   customLogLevel(_req, res, err) {
     if (shouldSilenceHttpSuccessLog(_req.method, _req.url, res.statusCode)) {
       return "silent";
@@ -56,41 +102,11 @@ export const httpLogger = pinoHttp({
     if (res.statusCode >= 400) return "warn";
     return "info";
   },
-  customSuccessMessage(req, res) {
-    return `${req.method} ${req.url} ${res.statusCode}`;
+  customSuccessObject(req, res, { responseTime }) {
+    // A direct 4xx response goes through Pino's success hook.
+    return res.statusCode >= 400 ? httpErrorLogObject(req, res) : { req, res, responseTime };
   },
-  customErrorMessage(req, res, err) {
-    const ctx = (res as any).__errorContext;
-    const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${req.url} ${res.statusCode} — ${errMsg}`;
-  },
-  customProps(req, res) {
-    if (res.statusCode >= 400) {
-      const ctx = (res as any).__errorContext;
-      if (ctx) {
-        return {
-          errorContext: ctx.error,
-          reqBody: redactSensitive(ctx.reqBody),
-          reqParams: redactSensitive(ctx.reqParams),
-          reqQuery: redactSensitive(ctx.reqQuery),
-        };
-      }
-      const props: Record<string, unknown> = {};
-      const { body, params, query } = req as any;
-      if (body && typeof body === "object" && Object.keys(body).length > 0) {
-        props.reqBody = redactSensitive(body);
-      }
-      if (params && typeof params === "object" && Object.keys(params).length > 0) {
-        props.reqParams = redactSensitive(params);
-      }
-      if (query && typeof query === "object" && Object.keys(query).length > 0) {
-        props.reqQuery = redactSensitive(query);
-      }
-      if ((req as any).route?.path) {
-        props.routePath = (req as any).route.path;
-      }
-      return props;
-    }
-    return {};
-  },
+  customErrorObject: httpErrorLogObject,
+  customSuccessMessage: httpLogMessage,
+  customErrorMessage: httpLogMessage,
 });
