@@ -7,7 +7,6 @@ import { pinoHttp } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
 import { shouldSilenceHttpSuccessLog } from "./http-log-policy.js";
-import { redactSensitive } from "./redact-sensitive.js";
 import type { ErrorContext } from "./error-handler.js";
 
 function resolveServerLogDir(): string {
@@ -50,7 +49,7 @@ export const logger = pino({
 }));
 
 type HttpLogRequest = IncomingMessage &
-  Partial<Pick<Request, "originalUrl" | "body" | "params" | "query" | "route">>;
+  Partial<Pick<Request, "route">>;
 
 const HTTP_ERROR_TYPES: ReadonlySet<string> = new Set([
   "DrizzleQueryError",
@@ -69,42 +68,17 @@ function httpLogMessage(req: HttpLogRequest, res: ServerResponse): string {
   return `${req.method} ${httpRouteLabel(req)} ${res.statusCode}`;
 }
 
-export function buildHttpErrorLogProps(
+function httpErrorLogObject(
   req: HttpLogRequest,
   res: ServerResponse & { __errorContext?: ErrorContext },
-): Record<string, unknown> {
-  if (res.statusCode < 400) return {};
-
-  const [requestPath = ""] = (req.originalUrl ?? req.url ?? "").split("?", 1);
-  const pathname = requestPath.toLowerCase();
-  const omitBody = pathname.includes("secret") ||
-    /^\/api\/cli-auth\/challenges\/[^/]+\/(approve|cancel)\/?$/.test(pathname);
-  const ctx = res.__errorContext;
-  if (ctx) {
-    const name = ctx.error.name;
-    return {
-      errorContext: { type: name && HTTP_ERROR_TYPES.has(name) ? name : "Error" },
-      ...(omitBody ? {} : { reqBody: redactSensitive(ctx.reqBody) }),
-      reqParams: redactSensitive(ctx.reqParams),
-      reqQuery: redactSensitive(ctx.reqQuery),
-    };
-  }
-
-  const props: Record<string, unknown> = {};
-  const { body, params, query } = req;
-  if (!omitBody && body && typeof body === "object" && Object.keys(body).length > 0) {
-    props.reqBody = redactSensitive(body);
-  }
-  if (params && typeof params === "object" && Object.keys(params).length > 0) {
-    props.reqParams = redactSensitive(params);
-  }
-  if (query && typeof query === "object" && Object.keys(query).length > 0) {
-    props.reqQuery = redactSensitive(query);
-  }
-  if (req.route?.path) {
-    props.routePath = req.route.path;
-  }
-  return props;
+) {
+  const name = res.__errorContext?.error.name;
+  // The serializers supply only request ID, method, route template and status.
+  return {
+    req,
+    res,
+    errorContext: { type: name && HTTP_ERROR_TYPES.has(name) ? name : "Error" },
+  };
 }
 
 export const httpLogger = pinoHttp<HttpLogRequest>({
@@ -129,13 +103,10 @@ export const httpLogger = pinoHttp<HttpLogRequest>({
     return "info";
   },
   customSuccessObject(req, res, { responseTime }) {
-    return { req, res, responseTime };
+    // A direct 4xx response goes through Pino's success hook.
+    return res.statusCode >= 400 ? httpErrorLogObject(req, res) : { req, res, responseTime };
   },
-  customErrorObject(req, res, _err, { responseTime }) {
-    // Pino's default error record includes the original exception.
-    return { req, res, responseTime };
-  },
+  customErrorObject: httpErrorLogObject,
   customSuccessMessage: httpLogMessage,
   customErrorMessage: httpLogMessage,
-  customProps: buildHttpErrorLogProps,
 });
