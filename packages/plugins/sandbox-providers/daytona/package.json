@@ -40,6 +40,9 @@
     "sandbox",
     "daytona"
   ],
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "prebuild": "pnpm -C ../../../.. --filter @paperclipai/plugin-sdk ensure-build-deps",
     "build": "rm -rf dist && tsc",

@@ -321,7 +321,7 @@ pnpm dev
 
 This starts the API server at `http://localhost:3100`. An embedded PostgreSQL database is created automatically — no setup required.
 
-> **Requirements:** Node.js 20+, pnpm 9.15+
+> **Requirements:** Node.js 22.15+ (22.x) or 24+, pnpm 9.15+
 
 ### Verify the build you are running
 

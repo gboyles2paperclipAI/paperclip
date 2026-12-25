@@ -6,6 +6,8 @@ This package lives in the Paperclip monorepo, but it is intentionally excluded f
 
 ## Install
 
+The Paperclip host must run Node.js 22.15.0 or later to load this plugin.
+
 From a Paperclip instance, install:
 
 ```text
