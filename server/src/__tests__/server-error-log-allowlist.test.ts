@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Db } from "@paperclipai/db";
+import { DrizzleQueryError } from "drizzle-orm";
 import express from "express";
 import pino from "pino";
 import request from "supertest";
@@ -13,7 +14,7 @@ const SYNTHETIC_CREDENTIAL = "SYNTHETIC-CRED-sk_test_0000000000000000";
 const COMPANY_ID = "741e6402-6654-478b-b4e7-749fd4f0673a";
 const attachment = { id: "attachment-1", companyId: COMPANY_ID, issueId: "issue-1", objectKey: "attachment" };
 
-class DatabaseError extends Error {
+class UnrecognizedError extends Error {
   code = "23505";
   detail = SYNTHETIC_CREDENTIAL;
   params = [SYNTHETIC_CREDENTIAL];
@@ -108,24 +109,48 @@ function expectErrorLog(message: string, key: string, type: string, code?: strin
 
 describe("server logger error allowlist", () => {
   it("retains the database error type and string code under err", () => {
-    logger.warn({ err: new DatabaseError() }, "database write failed");
-    expectErrorLog("database write failed", "err", "DatabaseError", "23505");
+    const error = Object.assign(new DrizzleQueryError("insert", [SYNTHETIC_CREDENTIAL], new UnrecognizedError()), {
+      code: "23505",
+    });
+    logger.warn({ err: error }, "database write failed");
+    expectErrorLog("database write failed", "err", "DrizzleQueryError", "23505");
   });
 
   it.each(["error", "providerErr", "cleanupError"])("filters provider errors under %s", (key) => {
     const message = `provider operation failed (${key})`;
     logger.warn({ [key]: new ProviderError() }, message);
-    expectErrorLog(message, key, "ProviderError", 502);
+    expectErrorLog(message, key, "Error");
   });
 
   it.each([
     ["absent", undefined],
     ["non-scalar", { message: SYNTHETIC_CREDENTIAL }],
+    ["arbitrary short string", SYNTHETIC_CREDENTIAL],
+    ["unknown number", 12345],
     ["oversized", "x".repeat(128)],
   ])("omits a code that is %s", (kind, code) => {
     const message = `error with ${kind} code`;
     logger.warn({ err: Object.assign(new Error(SYNTHETIC_CREDENTIAL), { code }) }, message);
     expectErrorLog(message, "err", "Error");
+  });
+
+  it("drops an unrecognized constructor name from the transport line", () => {
+    const message = "operation with an unknown error type";
+    const error = new (class CallerSuppliedLabel extends Error {})();
+    logger.warn({ err: error }, message);
+    expectErrorLog(message, "err", "Error");
+  });
+
+  it.each([
+    ["a direct Error", () => new TypeError(SYNTHETIC_CREDENTIAL)],
+    ["an err field", () => ({ err: new TypeError(SYNTHETIC_CREDENTIAL) })],
+  ] as const)("uses a fixed message when logging %s without a message", (_kind, makeInput) => {
+    const start = lines.length;
+    logger.error(makeInput());
+    const written = lines.slice(start);
+    expect(written).toHaveLength(1);
+    expect(written[0]!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
+    expect(JSON.parse(written[0]!)).toMatchObject({ msg: "Error logged", err: { type: "TypeError" } });
   });
 
   it("serializes the error logged by the issue attachment deletion route", async () => {
@@ -136,7 +161,7 @@ describe("server logger error allowlist", () => {
       putFile: vi.fn(),
       getObject: vi.fn(),
       headObject: vi.fn(),
-      deleteObject: vi.fn().mockRejectedValue(new DatabaseError()),
+      deleteObject: vi.fn().mockRejectedValue(new UnrecognizedError()),
     };
     const app = express();
     app.use((req, _res, next) => {
@@ -147,7 +172,7 @@ describe("server logger error allowlist", () => {
     app.use(errorHandler);
 
     await request(app).delete(`/api/attachments/${attachment.id}`).timeout(5_000).expect(200, { ok: true });
-    expectErrorLog("storage delete failed while removing attachment", "err", "DatabaseError", "23505");
+    expectErrorLog("storage delete failed while removing attachment", "err", "Error", "23505");
   });
 
   it("serializes the error logged by the secrets service during adapter config normalization", async () => {
@@ -156,6 +181,6 @@ describe("server logger error allowlist", () => {
     await expect(secretService({} as Db).normalizeAdapterConfigForPersistence(COMPANY_ID, config, {
       adapterType: "test-adapter",
     })).resolves.toEqual(config);
-    expectErrorLog("adapter config schema unavailable while normalizing secret fields", "err", "ProviderError", 502);
+    expectErrorLog("adapter config schema unavailable while normalizing secret fields", "err", "Error");
   });
 });

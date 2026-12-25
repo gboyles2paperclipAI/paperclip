@@ -2,12 +2,15 @@ import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Request } from "express";
 import fs from "node:fs";
+import { types } from "node:util";
+import { DrizzleQueryError } from "drizzle-orm";
 import pino from "pino";
 import { pinoHttp } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
 import { shouldSilenceHttpSuccessLog } from "./http-log-policy.js";
 import type { ErrorContext } from "./error-handler.js";
+import { HttpError } from "../errors.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -30,26 +33,36 @@ const sharedOpts = {
   singleLine: true,
 };
 
-const MAX_ERROR_FIELD_LENGTH = 64;
+const ERROR_TYPES: ReadonlyMap<object, string> = new Map([
+  [AggregateError.prototype, "AggregateError"],
+  [DrizzleQueryError.prototype, "DrizzleQueryError"],
+  [HttpError.prototype, "HttpError"],
+  [RangeError.prototype, "RangeError"],
+  [ReferenceError.prototype, "ReferenceError"],
+  [SyntaxError.prototype, "SyntaxError"],
+  [TypeError.prototype, "TypeError"],
+]);
 
-function serializeError(value: unknown): { type: string; code?: string | number } {
+const ERROR_CODES = [
+  "23505", // PostgreSQL unique_violation
+  "EACCES",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EEXIST",
+  "ENOENT",
+  "ETIMEDOUT",
+] as const;
+
+function serializeError(value: unknown): { type: string; code?: string } {
   const fallback = { type: "Error" };
   if (value === null || typeof value !== "object") return fallback;
 
   // Thrown values can have accessors or be proxies. Logging them must not throw.
   try {
-    const name: unknown = Object.getPrototypeOf(value)?.constructor?.name;
-    const type = typeof name === "string" && name.length > 0 && name.length <= MAX_ERROR_FIELD_LENGTH
-      ? name
-      : fallback.type;
-    const code: unknown = Reflect.get(value, "code");
-    if (
-      (typeof code === "string" && code.length <= MAX_ERROR_FIELD_LENGTH)
-      || (typeof code === "number" && Number.isFinite(code))
-    ) {
-      return { type, code };
-    }
-    return { type };
+    const type = ERROR_TYPES.get(Object.getPrototypeOf(value)) ?? fallback.type;
+    const rawCode: unknown = Reflect.get(value, "code");
+    const code = ERROR_CODES.find((knownCode) => knownCode === rawCode);
+    return code === undefined ? { type } : { type, code };
   } catch {
     return fallback;
   }
@@ -58,6 +71,22 @@ function serializeError(value: unknown): { type: string; code?: string | number 
 export const logger = pino({
   level: "debug",
   redact: ["req.headers.authorization"],
+  hooks: {
+    logMethod(args, method) {
+      const [value, message] = args;
+      // Pino normally derives msg from the original error before serialization.
+      if (value instanceof Error || types.isNativeError(value)) {
+        args[0] = { err: value };
+        if (message === undefined) args[1] = "Error logged";
+      } else if (
+        message === undefined && value !== null && typeof value === "object"
+        && "err" in value && value.err && (!("msg" in value) || value.msg === undefined)
+      ) {
+        args[1] = "Error logged";
+      }
+      method.apply(this, args);
+    },
+  },
   serializers: {
     err: serializeError,
     error: serializeError,
