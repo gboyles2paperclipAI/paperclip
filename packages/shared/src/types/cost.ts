@@ -25,6 +25,8 @@ export interface CostEvent {
 export interface CostSummary {
   companyId: string;
   spendCents: number;
+  /** Usage-derived estimate for subscription-included runs, excluded from spendCents. */
+  estimatedSubscriptionCents: number;
   budgetCents: number;
   utilizationPercent: number;
 }

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents,
   companies,
   createDb,
+  decisionLeaseMembers,
+  decisionLeases,
   documentRevisions,
   documents,
   executionWorkspaces,
@@ -45,6 +47,10 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   }, 20_000);
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
+    delete process.env.PAPERCLIP_INTERACTION_NOTIFICATION_WEBHOOK_URL;
+    await db.delete(decisionLeaseMembers);
+    await db.delete(decisionLeases);
     await db.delete(issueThreadInteractions);
     await db.delete(issueComments);
     await db.delete(issueDocuments);
@@ -1424,6 +1430,57 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     });
   });
 
+  it("keeps request_checkbox_confirmation pending when an agent-run-authored comment is posted after creation", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Checkbox agent run supersede guard");
+    const agentId = randomUUID();
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Code Reviewer",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_checkbox_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Which files should be deleted?",
+        options: [{ id: "file-a", label: "a.txt" }],
+      },
+    }, {
+      userId: "local-board",
+    });
+
+    const expired = await interactionsSvc.expireRequestConfirmationsSupersededByComment({
+      id: issueId,
+      companyId,
+    }, {
+      id: randomUUID(),
+      createdAt: new Date(new Date(created.createdAt).getTime() + 1_000),
+      authorAgentId: agentId,
+      createdByRunId: randomUUID(),
+    }, {
+      agentId,
+    });
+
+    expect(expired).toHaveLength(0);
+    const rows = await db.select().from(issueThreadInteractions);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: created.id,
+      status: "pending",
+    });
+  });
+
   it("submits request_item_verdicts partially and completes when all items are resolved", async () => {
     const { companyId, issueId } = await seedConfirmationIssue("Item verdict partial submit");
 
@@ -1790,10 +1847,11 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     });
   });
 
-  it("expires request confirmations by default when an agent comments after creation", async () => {
-    const { companyId, issueId } = await seedConfirmationIssue("Agent comment supersede");
+  it("keeps request confirmations pending when an agent-run-authored comment is posted after creation", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Agent run comment supersede guard");
     const commentId = randomUUID();
     const agentId = randomUUID();
+    const runId = randomUUID();
 
     await db.insert(agents).values({
       id: agentId,
@@ -1827,20 +1885,56 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       id: commentId,
       createdAt: new Date(new Date(created.createdAt).getTime() + 1_000),
       authorAgentId: agentId,
+      createdByRunId: runId,
     }, {
       agentId,
     });
 
-    expect(expired).toHaveLength(1);
-    expect(expired[0]).toMatchObject({
+    expect(expired).toHaveLength(0);
+    const rows = await db.select().from(issueThreadInteractions);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
       id: created.id,
-      status: "expired",
-      result: {
+      status: "pending",
+      resolvedByAgentId: null,
+      resolvedByUserId: null,
+    });
+  });
+
+  it("keeps request confirmations pending when a user-looking comment carries run provenance", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Run-stamped board-looking comment supersede guard");
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      payload: {
         version: 1,
-        outcome: "superseded_by_comment",
-        commentId,
+        prompt: "Proceed with the current draft?",
       },
-      resolvedByAgentId: agentId,
+    }, {
+      userId: "local-board",
+    });
+
+    const expired = await interactionsSvc.expireRequestConfirmationsSupersededByComment({
+      id: issueId,
+      companyId,
+    }, {
+      id: randomUUID(),
+      createdAt: new Date(new Date(created.createdAt).getTime() + 1_000),
+      authorUserId: "local-board",
+      createdByRunId: randomUUID(),
+    }, {
+      userId: "local-board",
+    });
+
+    expect(expired).toHaveLength(0);
+    const rows = await db.select().from(issueThreadInteractions);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: created.id,
+      status: "pending",
+      resolvedByAgentId: null,
       resolvedByUserId: null,
     });
   });
@@ -2030,6 +2124,76 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       id: issueId,
       companyId,
     })).resolves.toEqual([]);
+  });
+
+  it("does not repair historical request confirmations for comments authored by an agent run", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Historical run-authored comment guard");
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const createdAt = new Date("2026-05-18T12:00:00.000Z");
+
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Code Reviewer",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "manual",
+      status: "finished",
+      startedAt: new Date("2026-05-18T12:00:30.000Z"),
+      finishedAt: new Date("2026-05-18T12:01:30.000Z"),
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Proceed with the current draft?",
+      },
+    }, {
+      userId: "local-board",
+    });
+    await db
+      .update(issueThreadInteractions)
+      .set({ createdAt, updatedAt: createdAt })
+      .where(eq(issueThreadInteractions.id, created.id));
+
+    await db.insert(issueComments).values({
+      id: randomUUID(),
+      companyId,
+      issueId,
+      authorUserId: "local-board",
+      authorType: "user",
+      createdByRunId: runId,
+      body: "Agent-authored progress note.",
+      createdAt: new Date("2026-05-18T12:01:00.000Z"),
+      updatedAt: new Date("2026-05-18T12:01:00.000Z"),
+    });
+
+    const expired = await interactionsSvc.expireRequestConfirmationsSupersededByHistoricalComments({
+      id: issueId,
+      companyId,
+    });
+
+    expect(expired).toHaveLength(0);
+    const rows = await db.select().from(issueThreadInteractions);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: created.id,
+      status: "pending",
+    });
   });
 
   it("expires request confirmations when the watched issue document revision changes", async () => {
@@ -2300,6 +2464,151 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         ],
       },
     });
+  });
+
+  it("expires an unanswered approval and auto-reissues it exactly once", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Timed approval lifecycle");
+    const created = await interactionsSvc.create({ id: issueId, companyId }, {
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      title: "Operator approval",
+      payload: {
+        version: 1,
+        prompt: "Approve the proposed action?",
+      },
+    }, { agentId: null, userId: "local-board" });
+
+    expect(created.payload.expiresAt).toBeTruthy();
+    expect(created.payload.escalated).toBe(false);
+    const expiresAt = new Date(created.payload.expiresAt!);
+    const sweepAt = new Date(expiresAt.getTime() + 1);
+    const config = {
+      interactionTtlSeconds: 60,
+      approvalTtlSeconds: 60,
+      notificationWebhookUrl: undefined,
+    };
+
+    const concurrent = await Promise.all([
+      interactionsSvc.expireDueOperatorInteractions(sweepAt, { config }),
+      interactionsSvc.expireDueOperatorInteractions(sweepAt, { config }),
+    ]);
+    expect(concurrent.reduce((sum, result) => sum + result.expired, 0)).toBe(1);
+    expect(concurrent.reduce((sum, result) => sum + result.reissued, 0)).toBe(1);
+
+    const afterFirstSweep = await interactionsSvc.listForIssue(issueId);
+    expect(afterFirstSweep).toHaveLength(2);
+    const original = afterFirstSweep.find((row) => row.id === created.id);
+    const replacement = afterFirstSweep.find((row) => row.id !== created.id);
+    expect(original).toMatchObject({ status: "expired", result: { outcome: "timeout" } });
+    expect(replacement).toMatchObject({
+      status: "pending",
+      idempotencyKey: `timeout-reissue:${created.id}`,
+      payload: {
+        escalated: true,
+        originalInteractionId: created.id,
+      },
+    });
+
+    const replacementExpiry = new Date(replacement!.payload.expiresAt!);
+    const finalSweep = await interactionsSvc.expireDueOperatorInteractions(
+      new Date(replacementExpiry.getTime() + 1),
+      { config },
+    );
+    expect(finalSweep).toMatchObject({ expired: 1, reissued: 0 });
+    expect(await interactionsSvc.listForIssue(issueId)).toHaveLength(2);
+  });
+
+  function captureLifecycleWebhookEvents() {
+    const events: string[] = [];
+    const fetchImpl = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      events.push((JSON.parse(String(init?.body)) as { event: string }).event);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    process.env.PAPERCLIP_INTERACTION_NOTIFICATION_WEBHOOK_URL = "https://notify.example.test/cards";
+    return events;
+  }
+
+  it("emits the interaction.resolved lifecycle webhook when a confirmation is rejected", async () => {
+    const events = captureLifecycleWebhookEvents();
+    const { companyId, issueId } = await seedConfirmationIssue("Resolved webhook on reject");
+    const created = await interactionsSvc.create({ id: issueId, companyId }, {
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      title: "Operator approval",
+      payload: { version: 1, prompt: "Approve the proposed action?" },
+    }, { agentId: null, userId: "local-board" });
+    expect(events).toEqual(["interaction.created"]);
+
+    await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      created.id,
+      { reason: "not needed" },
+      { userId: "local-board" },
+    );
+    expect(events).toEqual(["interaction.created", "interaction.resolved"]);
+  });
+
+  it("emits interaction.resolved alongside interaction.expired for a non-lease TTL expiry and its reissue", async () => {
+    const events = captureLifecycleWebhookEvents();
+    const { companyId, issueId } = await seedConfirmationIssue("Resolved webhook on TTL expiry");
+    const created = await interactionsSvc.create({ id: issueId, companyId }, {
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      title: "Operator approval",
+      payload: { version: 1, prompt: "Approve the proposed action?" },
+    }, { agentId: null, userId: "local-board" });
+    const config = {
+      interactionTtlSeconds: 60,
+      approvalTtlSeconds: 60,
+      notificationWebhookUrl: "https://notify.example.test/cards",
+    };
+
+    await interactionsSvc.expireDueOperatorInteractions(
+      new Date(new Date(created.payload.expiresAt!).getTime() + 1),
+      { config },
+    );
+    expect(events).toEqual([
+      "interaction.created",
+      "interaction.expired",
+      "interaction.resolved",
+      "interaction.created",
+    ]);
+  });
+
+  it("suppresses lifecycle webhooks (including interaction.resolved) for a lease-bound TTL reissue", async () => {
+    const events = captureLifecycleWebhookEvents();
+    const { companyId, issueId } = await seedConfirmationIssue("Suppressed webhook on lease reissue");
+    const created = await interactionsSvc.create({ id: issueId, companyId }, {
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      title: "Operator approval",
+      payload: { version: 1, prompt: "Approve the proposed action?" },
+    }, { agentId: null, userId: "local-board" });
+    await db.insert(decisionLeases).values({
+      companyId,
+      decisionKind: "interaction",
+      decisionId: created.id,
+      decisionIdempotencyKey: `decision-${created.id}`,
+      anchorIssueId: issueId,
+      state: "active",
+    });
+    events.length = 0;
+
+    const sweep = await interactionsSvc.expireDueOperatorInteractions(
+      new Date(new Date(created.payload.expiresAt!).getTime() + 1),
+      {
+        config: {
+          interactionTtlSeconds: 60,
+          approvalTtlSeconds: 60,
+          notificationWebhookUrl: "https://notify.example.test/cards",
+        },
+      },
+    );
+    expect(sweep).toMatchObject({ expired: 1, reissued: 1 });
+    // The decision continues on the reissued card: no expired, no resolved,
+    // no created webhook while the lease waits (PR-2a suppression pattern).
+    expect(events).toEqual([]);
   });
 
   describe("workspace_finalize accept gate", () => {

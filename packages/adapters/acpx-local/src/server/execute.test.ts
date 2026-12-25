@@ -1,9 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcpRuntimeOptions } from "acpx/runtime";
 import { createAcpxLocalExecutor } from "./execute.js";
+
+const execFileAsync = promisify(execFile);
 
 const tempRoots: string[] = [];
 
@@ -62,15 +66,16 @@ async function runExecutor(
   options: {
     context?: Record<string, unknown>;
     executionTransport?: Record<string, unknown>;
+    runtime?: Record<string, unknown>;
   } = {},
 ) {
   const runtimeOptions: Record<string, unknown>[] = [];
   const meta: Record<string, unknown>[] = [];
   const logs: Array<{ stream: string; text: string }> = [];
   const execute = createAcpxLocalExecutor({
-    createRuntime: (options) => {
-      runtimeOptions.push(options as unknown as Record<string, unknown>);
-      return buildRuntime() as never;
+    createRuntime: (runtimeConfig) => {
+      runtimeOptions.push(runtimeConfig as unknown as Record<string, unknown>);
+      return (options.runtime ?? buildRuntime()) as never;
     },
   });
 
@@ -97,6 +102,47 @@ async function runExecutor(
 }
 
 describe("acpx_local runtime skill isolation", () => {
+  it("uses the post-model session schema before applying Codex reasoning effort", async () => {
+    const setConfigInputs: Array<{ key: string; value: string }> = [];
+    let configOptions = [
+      { id: "mode", category: "mode" },
+      { id: "model", category: "model" },
+      { id: "reasoning_effort", category: "thought_level" },
+    ];
+    const runtime = {
+      ...buildRuntime(),
+      getStatus: async () => ({ details: { configOptions } }),
+      setConfigOption: async (input: { key: string; value: string }) => {
+        if (!configOptions.some((option) => option.id === input.key)) {
+          throw new Error(`Unsupported config option: ${input.key}`);
+        }
+        setConfigInputs.push(input);
+        if (input.key === "model") {
+          configOptions = [
+            { id: "mode", category: "mode" },
+            { id: "model", category: "model" },
+          ];
+        }
+      },
+    };
+
+    const { logs } = await runExecutor(
+      {
+        agent: "codex",
+        model: "gpt-5.5",
+        modelReasoningEffort: "high",
+      },
+      { runtime },
+    );
+
+    expect(setConfigInputs.map(({ key, value }) => ({ key, value }))).toEqual([
+      { key: "model", value: "gpt-5.5" },
+    ]);
+    expect(logs.map((entry) => entry.text).join("\n")).toContain(
+      "does not advertise a thought-level config option",
+    );
+  });
+
   it.skipIf(process.platform === "win32")("materializes ACPX Claude skills without symlinked descendants", async () => {
     const root = await makeTempRoot();
     const skillRoot = path.join(root, "skills");
@@ -541,6 +587,60 @@ describe("acpx_local runtime skill isolation", () => {
     } finally {
       if (previousApiKey === undefined) delete process.env.PAPERCLIP_API_KEY;
       else process.env.PAPERCLIP_API_KEY = previousApiKey;
+    }
+  });
+
+  it("does not inherit the server signing secret into spawned ACP agent environments", async () => {
+    const root = await makeTempRoot();
+    const stateDir = path.join(root, "state");
+    const probePath = path.join(root, "probe-env.mjs");
+    await fs.writeFile(
+      probePath,
+      [
+        "const keys = new Set(Object.keys(process.env));",
+        "process.stdout.write(JSON.stringify({",
+        "  hasSigningSecret: keys.has('PAPERCLIP_AGENT_JWT_SECRET'),",
+        "  hasParentOnlyMarker: keys.has('PAPERCLIP_TEST_PARENT_ONLY'),",
+        "  hasExplicitAdapterEnv: keys.has('PAPERCLIP_TEST_EXPLICIT_ADAPTER_ENV'),",
+        "  hasRunApiKey: keys.has('PAPERCLIP_API_KEY'),",
+        "}));",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const previousSigningSecret = process.env.PAPERCLIP_AGENT_JWT_SECRET;
+    try {
+      process.env.PAPERCLIP_AGENT_JWT_SECRET = "unit-test-signing-secret";
+      await runExecutor({
+        agent: "custom",
+        agentCommand: `node ${probePath}`,
+        stateDir,
+        env: {
+          PAPERCLIP_API_KEY: "runtime-key",
+          PAPERCLIP_TEST_EXPLICIT_ADAPTER_ENV: "configured",
+        },
+      });
+
+      const wrappersDir = path.join(stateDir, "wrappers");
+      const wrapperFile = (await fs.readdir(wrappersDir)).find((name) => name.endsWith(".sh"));
+      expect(wrapperFile).toBeTruthy();
+      const { stdout } = await execFileAsync("bash", [path.join(wrappersDir, wrapperFile!)], {
+        env: {
+          ...process.env,
+          PAPERCLIP_TEST_PARENT_ONLY: "present-only-in-parent",
+        },
+      });
+
+      expect(JSON.parse(stdout)).toEqual({
+        hasSigningSecret: false,
+        hasParentOnlyMarker: false,
+        hasExplicitAdapterEnv: true,
+        hasRunApiKey: true,
+      });
+    } finally {
+      if (previousSigningSecret === undefined) delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
+      else process.env.PAPERCLIP_AGENT_JWT_SECRET = previousSigningSecret;
     }
   });
 

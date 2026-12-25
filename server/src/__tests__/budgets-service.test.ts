@@ -29,11 +29,13 @@ function createDbStub(selectResults: SelectResult[]) {
   const selectWhere = vi.fn(async () => pendingSelects.shift() ?? []);
   const selectThen = vi.fn((resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(pendingSelects.shift() ?? [])));
   const selectOrderBy = vi.fn(async () => pendingSelects.shift() ?? []);
-  const selectFrom = vi.fn(() => ({
+  const selectChain: Record<string, unknown> = {
     where: selectWhere,
     then: selectThen,
     orderBy: selectOrderBy,
-  }));
+  };
+  selectChain.innerJoin = vi.fn(() => selectChain);
+  const selectFrom = vi.fn(() => selectChain);
   const select = vi.fn(() => ({
     from: selectFrom,
   }));

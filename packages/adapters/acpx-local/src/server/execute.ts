@@ -10,6 +10,7 @@ import {
   applyPaperclipWorkspaceEnv,
   asNumber,
   asString,
+  buildSafeInheritedProcessEnv,
   buildInvocationEnvForLogs,
   buildPaperclipEnv,
   ensureAbsoluteDirectory,
@@ -30,6 +31,10 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import { shellQuote } from "@paperclipai/adapter-utils/ssh";
 import {
+  resolveAdvertisedSessionConfigOption,
+  type AcpxSessionConfigRequest,
+} from "@paperclipai/adapter-utils/acpx-engine/session-config";
+import {
   createAcpRuntime,
   createAgentRegistry,
   createRuntimeStore,
@@ -39,6 +44,7 @@ import {
   type AcpRuntimeEvent,
   type AcpRuntimeHandle,
   type AcpRuntimeOptions,
+  type AcpRuntimeStatus,
   type AcpRuntimeTurn,
   type AcpRuntimeTurnResult,
 } from "acpx/runtime";
@@ -668,8 +674,15 @@ async function writeAgentWrapper(input: {
 }): Promise<{ wrapperPath: string; envFilePath: string }> {
   const wrappersDir = path.join(input.stateDir, "wrappers");
   await fs.mkdir(wrappersDir, { recursive: true });
-  const envLines = Object.entries(input.env)
-    .filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+  const childEnv = {
+    ...buildSafeInheritedProcessEnv(process.env),
+    ...input.env,
+  };
+  const envLines = Object.entries(childEnv)
+    .filter(
+      (entry): entry is [string, string] =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(entry[0]) && typeof entry[1] === "string",
+    )
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}=${shellQuote(value)}`);
   const wrapperHash = shortHash({
@@ -683,6 +696,13 @@ async function writeAgentWrapper(input: {
   const script = [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
+    `clean_env_marker=__paperclip_acp_clean_env_${wrapperHash}__`,
+    "if [[ \"${1:-}\" != \"$clean_env_marker\" ]]; then",
+    "  env_bin=\"$(command -v env)\"",
+    "  bash_bin=\"${BASH:-bash}\"",
+    "  exec \"$env_bin\" -i \"$bash_bin\" \"$0\" \"$clean_env_marker\" \"$@\"",
+    "fi",
+    "shift",
     `env_file=${shellQuote(envFilePath)}`,
     "if [[ -f \"$env_file\" ]]; then",
     "  set -a",
@@ -917,7 +937,7 @@ async function buildRuntime(input: {
   });
   const taskKey = asString(input.ctx.runtime.taskKey, "") || wakeTaskId || workspaceId || "default";
   const sessionKey = `paperclip:${agent.companyId}:${agent.id}:${taskKey}:${fingerprint}`;
-  const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
+  const runtimeEnv = ensurePathInEnv({ ...buildSafeInheritedProcessEnv(process.env), ...env });
   const loggedEnv = buildInvocationEnvForLogs(env, {
     runtimeEnv,
     includeRuntimeKeys: ["HOME"],
@@ -955,8 +975,8 @@ async function buildRuntime(input: {
   };
 }
 
-function sessionConfigOptions(prepared: AcpxPreparedRuntime): Array<{ key: string; value: string }> {
-  const options: Array<{ key: string; value: string }> = [];
+function sessionConfigOptions(prepared: AcpxPreparedRuntime): AcpxSessionConfigRequest[] {
+  const options: AcpxSessionConfigRequest[] = [];
   // Model for the claude agent is pre-set via ANTHROPIC_MODEL env var at
   // startup; skip set_config_option to avoid ACP-server model-name validation
   // that rejects bare IDs like "claude-opus-4-7" in some runtime versions.
@@ -967,6 +987,7 @@ function sessionConfigOptions(prepared: AcpxPreparedRuntime): Array<{ key: strin
     options.push({
       key: prepared.acpxAgent === "codex" ? "reasoning_effort" : "effort",
       value: prepared.requestedThinkingEffort,
+      category: "thought_level",
     });
   }
   if (prepared.fastMode) {
@@ -976,6 +997,18 @@ function sessionConfigOptions(prepared: AcpxPreparedRuntime): Array<{ key: strin
     );
   }
   return options;
+}
+
+async function readRuntimeStatus(
+  runtime: AcpRuntime,
+  handle: AcpRuntimeHandle,
+): Promise<AcpRuntimeStatus | null> {
+  if (!runtime.getStatus) return null;
+  try {
+    return (await runtime.getStatus({ handle })) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function applySessionConfigOptions(input: {
@@ -993,14 +1026,27 @@ async function applySessionConfigOptions(input: {
     throw new Error(message);
   }
   for (const option of options) {
+    const resolvedOption = option.category
+      ? resolveAdvertisedSessionConfigOption(
+          await readRuntimeStatus(input.runtime, input.handle),
+          option,
+        )
+      : option;
+    if (!resolvedOption) {
+      await input.onLog(
+        "stderr",
+        `[paperclip] ACPX ${input.prepared.acpxAgent} session does not advertise a ${option.category?.replaceAll("_", "-")} config option; continuing with the session default instead of applying ${option.key}=${option.value}.\n`,
+      );
+      continue;
+    }
     await input.runtime.setConfigOption({
       handle: input.handle,
-      key: option.key,
-      value: option.value,
+      key: resolvedOption.key,
+      value: resolvedOption.value,
     });
     await input.onLog(
       "stdout",
-      `[paperclip] Applied ACPX ${input.prepared.acpxAgent} config ${option.key}=${option.value}\n`,
+      `[paperclip] Applied ACPX ${input.prepared.acpxAgent} config ${resolvedOption.key}=${resolvedOption.value}\n`,
     );
   }
 }

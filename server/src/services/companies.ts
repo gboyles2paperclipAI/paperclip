@@ -30,6 +30,7 @@ import {
   documents,
 } from "@paperclipai/db";
 import { notFound, unprocessable } from "../errors.js";
+import { sumEstimatedSubscriptionCentsByCompany } from "./usage-cost-estimates.js";
 import { environmentService } from "./environments.js";
 import { heartbeatService } from "./heartbeat.js";
 import { logActivity } from "./activity-log.js";
@@ -165,33 +166,49 @@ export function companyService(db: Db) {
     companyIds: string[],
     database: Pick<Db, "select"> = db,
   ) {
-    if (companyIds.length === 0) return new Map<string, number>();
+    if (companyIds.length === 0) {
+      return {
+        billedByCompanyId: new Map<string, number>(),
+        estimatedByCompanyId: new Map<string, number>(),
+      };
+    }
     const { start, end } = currentUtcMonthWindow();
-    const rows = await database
+    const [rows, estimatedByCompanyId] = await Promise.all([
+      database
         .select({
           companyId: costEvents.companyId,
           spentMonthlyCents: sql<number>`coalesce(sum(${costEvents.costCents}), 0)::double precision`,
         })
-      .from(costEvents)
-      .where(
-        and(
-          inArray(costEvents.companyId, companyIds),
-          gte(costEvents.occurredAt, start),
-          lt(costEvents.occurredAt, end),
-        ),
-      )
-      .groupBy(costEvents.companyId);
-    return new Map(rows.map((row) => [row.companyId, Number(row.spentMonthlyCents ?? 0)]));
+        .from(costEvents)
+        .where(
+          and(
+            inArray(costEvents.companyId, companyIds),
+            gte(costEvents.occurredAt, start),
+            lt(costEvents.occurredAt, end),
+          ),
+        )
+        .groupBy(costEvents.companyId),
+      // Keep subscription usage visible without adding it to billed spend.
+      sumEstimatedSubscriptionCentsByCompany(database, { companyIds, from: start, to: end }),
+    ]);
+    const billedByCompanyId = new Map(
+      rows.map((row) => [row.companyId, Number(row.spentMonthlyCents ?? 0)]),
+    );
+    return { billedByCompanyId, estimatedByCompanyId };
   }
 
   async function hydrateCompanySpend<T extends { id: string; spentMonthlyCents: number }>(
     rows: T[],
     database: Pick<Db, "select"> = db,
   ) {
-    const spendByCompanyId = await getMonthlySpendByCompanyIds(rows.map((row) => row.id), database);
+    const { billedByCompanyId, estimatedByCompanyId } = await getMonthlySpendByCompanyIds(
+      rows.map((row) => row.id),
+      database,
+    );
     return rows.map((row) => ({
       ...row,
-      spentMonthlyCents: spendByCompanyId.get(row.id) ?? 0,
+      spentMonthlyCents: billedByCompanyId.get(row.id) ?? 0,
+      estimatedSubscriptionCents: estimatedByCompanyId.get(row.id) ?? 0,
     }));
   }
 

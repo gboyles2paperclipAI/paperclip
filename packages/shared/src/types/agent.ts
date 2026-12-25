@@ -18,10 +18,12 @@ import type { AgentApiKeyScope } from "../validators/agent.js";
 export interface AgentPermissions extends Record<string, unknown> {
   canCreateAgents: boolean;
   canCreateSkills?: boolean;
+  canCreateInteractions?: boolean;
   trustPreset?: TrustPreset;
   authorizationPolicy?: TrustAuthorizationPolicy;
   triageAuthority?: boolean;
   triageAuthorityFields?: string[];
+  boardOperationsAuthority?: boolean;
 }
 
 export interface AgentModelProfileConfig extends Record<string, unknown> {
@@ -101,6 +103,8 @@ export interface Agent {
   defaultEnvironmentId?: string | null;
   budgetMonthlyCents: number;
   spentMonthlyCents: number;
+  /** Usage-derived estimate for subscription-included runs, separate from billed spend. */
+  estimatedSubscriptionCents?: number;
   pauseReason: PauseReason | null;
   pausedAt: Date | null;
   errorReason?: string | null;

@@ -5,6 +5,7 @@ import { activityLog, agents, companies, costEvents, heartbeatRuns, issues, proj
 import { notFound, unprocessable } from "../errors.js";
 import { budgetService, type BudgetServiceHooks } from "./budgets.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
+import { sumEstimatedSubscriptionCents } from "./usage-cost-estimates.js";
 
 export interface CostDateRange {
   from?: Date;
@@ -115,12 +116,20 @@ export function costService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
       if (range?.to) conditions.push(lte(costEvents.occurredAt, range.to));
 
-      const [{ total }] = await db
-        .select({
-          total: sumAsNumber(costEvents.costCents),
-        })
-        .from(costEvents)
-        .where(and(...conditions));
+      const [[{ total }], estimatedSubscriptionCents] = await Promise.all([
+        db
+          .select({
+            total: sumAsNumber(costEvents.costCents),
+          })
+          .from(costEvents)
+          .where(and(...conditions)),
+        // The billed query includes `to`; the estimate helper uses [from, to).
+        sumEstimatedSubscriptionCents(db, {
+          companyId,
+          from: range?.from,
+          to: range?.to ? new Date(range.to.getTime() + 1) : undefined,
+        }),
+      ]);
 
       const spendCents = Number(total);
       const utilization =
@@ -131,6 +140,7 @@ export function costService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
       return {
         companyId,
         spendCents,
+        estimatedSubscriptionCents,
         budgetCents: company.budgetMonthlyCents,
         utilizationPercent: Number(utilization.toFixed(2)),
       };

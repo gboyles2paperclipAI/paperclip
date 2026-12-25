@@ -19,6 +19,7 @@ import {
   ISSUE_RECOVERY_ACTION_OUTCOMES,
   ISSUE_RECOVERY_ACTION_OWNER_TYPES,
   ISSUE_RECOVERY_ACTION_STATUSES,
+  ISSUE_RESOLUTION_DISPOSITIONS,
   ISSUE_WORK_MODES,
   clampIssueRequestDepth,
   ISSUE_STATUSES,
@@ -30,6 +31,7 @@ import {
   REQUEST_CHECKBOX_CONFIRMATION_OPTION_LIMIT,
   REQUEST_ITEM_VERDICTS_ITEM_LIMIT,
 } from "../constants.js";
+import { decisionLeaseRequestSchema } from "./decision-lease.js";
 import { multilineTextSchema } from "./text.js";
 import { lowTrustReviewPresetPolicySchema, trustAuthorizationPolicySchema } from "./trust-policy.js";
 
@@ -414,6 +416,10 @@ const createIssueBaseSchema = z.object({
     agentId: z.string().uuid(),
     instructions: multilineTextSchema.optional().nullable(),
   }).strict().optional().nullable(),
+  // Completion contract (ADR-20260823 R2.12, PR-3). Structural typing and
+  // preimage binding are enforced server-side (services/completion-contracts);
+  // agents may never attach or modify one.
+  completionContract: z.record(z.string(), z.unknown()).optional().nullable(),
 });
 
 export const createIssueInputSchema = createIssueBaseSchema.extend({
@@ -436,6 +442,7 @@ export const createChildIssueSchema = withCreateIssueStatusDefault(createIssueBa
     parentId: true,
     inheritExecutionWorkspaceFromIssueId: true,
     watchdogDiscovery: true,
+    completionContract: true,
   })
   .extend({
     acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
@@ -479,6 +486,8 @@ export const updateIssueSchema = createIssueBaseSchema.omit({
   responsibleUserId: true,
   watchdog: true,
 }).partial().extend({
+  workMode: z.enum(ISSUE_WORK_MODES).optional(),
+  priority: z.enum(ISSUE_PRIORITIES).optional(),
   requestDepth: issueRequestDepthInputSchema.optional(),
   assigneeAgentId: z.string().trim().min(1).optional().nullable(),
   comment: issueCommentTextInputSchema.optional(),
@@ -487,6 +496,13 @@ export const updateIssueSchema = createIssueBaseSchema.omit({
   resume: z.boolean().optional(),
   interrupt: z.boolean().optional(),
   hiddenAt: z.string().datetime().nullable().optional(),
+  // Completion receipt submission (ADR-20260823 R2.12, PR-3): allowed for the
+  // assignee agent and board/system actors; validated fail-closed server-side
+  // at the `done` gate in issueService.update.
+  completionReceipt: z.record(z.string(), z.unknown()).optional().nullable(),
+  // Explicit terminal disposition (board/system actors only; the server
+  // defaults completed/cancelled by terminal status).
+  resolutionDisposition: z.enum(ISSUE_RESOLUTION_DISPOSITIONS).optional().nullable(),
 });
 
 export type UpdateIssue = z.infer<typeof updateIssueSchema>;
@@ -611,6 +627,12 @@ export const issueThreadInteractionContinuationPolicySchema = z.enum(
   ISSUE_THREAD_INTERACTION_CONTINUATION_POLICIES,
 );
 
+const interactionLifecyclePayloadShape = {
+  expiresAt: z.string().datetime({ offset: true }).optional(),
+  escalated: z.boolean().optional(),
+  originalInteractionId: z.string().uuid().nullable().optional(),
+};
+
 export const issueDocumentKeySchema = z
   .string()
   .trim()
@@ -644,6 +666,7 @@ export const suggestedTaskDraftSchema = z.object({
 });
 
 export const suggestTasksPayloadSchema = z.object({
+  ...interactionLifecyclePayloadShape,
   version: z.literal(1),
   defaultParentId: z.string().uuid().nullable().optional(),
   tasks: z.array(suggestedTaskDraftSchema).min(1).max(50),
@@ -694,6 +717,7 @@ export const askUserQuestionsQuestionSchema = z.object({
 });
 
 export const askUserQuestionsPayloadSchema = z.object({
+  ...interactionLifecyclePayloadShape,
   version: z.literal(1),
   title: z.string().trim().max(240).nullable().optional(),
   submitLabel: z.string().trim().max(120).nullable().optional(),
@@ -736,7 +760,7 @@ export const askUserQuestionsResultSchema = z.object({
   answers: z.array(askUserQuestionsAnswerSchema).max(20),
   cancelled: z.literal(true).optional(),
   cancellationReason: z.string().trim().max(4000).nullable().optional(),
-  expirationReason: z.literal("superseded_by_comment").optional(),
+  expirationReason: z.enum(["superseded_by_comment", "timeout"]).optional(),
   commentId: z.string().uuid().nullable().optional(),
   summaryMarkdown: z.string().max(20000).nullable().optional(),
 });
@@ -790,6 +814,7 @@ export const requestConfirmationToolActionPayloadSchema = z.object({
 });
 
 export const requestConfirmationPayloadSchema = z.object({
+  ...interactionLifecyclePayloadShape,
   version: z.literal(1),
   prompt: z.string().trim().min(1).max(1000),
   acceptLabel: z.string().trim().min(1).max(80).nullable().optional(),
@@ -811,6 +836,7 @@ export const requestCheckboxConfirmationOptionSchema = z.object({
 });
 
 export const requestCheckboxConfirmationPayloadSchema = z.object({
+  ...interactionLifecyclePayloadShape,
   version: z.literal(1),
   prompt: z.string().trim().min(1).max(1000),
   detailsMarkdown: z.string().max(20000).nullable().optional(),
@@ -930,7 +956,7 @@ export const requestConfirmationToolActionResultSchema = z.object({
 
 export const requestConfirmationResultSchema = z.object({
   version: z.literal(1),
-  outcome: z.enum(["accepted", "rejected", "superseded_by_comment", "stale_target"]),
+  outcome: z.enum(["accepted", "rejected", "superseded_by_comment", "stale_target", "timeout"]),
   reason: z.string().trim().max(4000).nullable().optional(),
   commentId: z.string().uuid().nullable().optional(),
   staleTarget: requestConfirmationTargetSchema.nullable().optional(),
@@ -969,6 +995,7 @@ export const requestItemVerdictsItemSchema = z.object({
 });
 
 export const requestItemVerdictsPayloadSchema = z.object({
+  ...interactionLifecyclePayloadShape,
   version: z.literal(1),
   prompt: z.string().trim().min(1).max(1000),
   detailsMarkdown: z.string().max(20000).nullable().optional(),
@@ -1052,7 +1079,7 @@ export const requestItemVerdictsResultItemSchema = z.object({
 
 export const requestItemVerdictsResultSchema = z.object({
   version: z.literal(1),
-  outcome: z.enum(["resolved", "superseded_by_comment", "stale_target", "cancelled"]),
+  outcome: z.enum(["resolved", "superseded_by_comment", "stale_target", "cancelled", "timeout"]),
   complete: z.boolean(),
   items: z.array(requestItemVerdictsResultItemSchema)
     .max(REQUEST_ITEM_VERDICTS_ITEM_LIMIT),
@@ -1081,6 +1108,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().max(240).nullable().optional(),
     summary: z.string().trim().max(1000).nullable().optional(),
     continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
+    decisionLease: decisionLeaseRequestSchema.nullable().optional(),
     payload: suggestTasksPayloadSchema,
   }),
   z.object({
@@ -1091,6 +1119,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().max(240).nullable().optional(),
     summary: z.string().trim().max(1000).nullable().optional(),
     continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
+    decisionLease: decisionLeaseRequestSchema.nullable().optional(),
     payload: askUserQuestionsPayloadSchema,
   }),
   z.object({
@@ -1100,7 +1129,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     sourceRunId: z.string().uuid().nullable().optional(),
     title: z.string().trim().max(240).nullable().optional(),
     summary: z.string().trim().max(1000).nullable().optional(),
-    continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("none"),
+    continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
+    decisionLease: decisionLeaseRequestSchema.nullable().optional(),
     payload: requestConfirmationPayloadSchema,
   }),
   z.object({
@@ -1111,6 +1141,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().max(240).nullable().optional(),
     summary: z.string().trim().max(1000).nullable().optional(),
     continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
+    decisionLease: decisionLeaseRequestSchema.nullable().optional(),
     payload: requestCheckboxConfirmationPayloadSchema,
   }),
   z.object({
@@ -1121,6 +1152,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().max(240).nullable().optional(),
     summary: z.string().trim().max(1000).nullable().optional(),
     continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
+    decisionLease: decisionLeaseRequestSchema.nullable().optional(),
     payload: requestItemVerdictsPayloadSchema,
   }),
 ]);

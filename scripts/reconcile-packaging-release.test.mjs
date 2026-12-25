@@ -78,6 +78,14 @@ test("dependency override policy preserves fork security pins and frozen upstrea
     "drizzle-orm": ">=0.45.2",
     kysely: ">=0.28.17",
     picomatch: ">=4.0.4",
+    "glob@>=13.0.0 <14.0.2": "14.0.3",
+    "minimatch@>=10.0.0 <11.0.1": "11.0.3",
+    "zod@>=4.0.0 <4.6.6": "4.6.7",
+    // Critical/high advisory pins: GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-r292-9mhp-454m (tar 7).
+    "proxy-addr@<2.0.8": "2.0.8",
+    "tar@>=7.0.0 <7.5.21": "7.5.21",
+    // Drops the unused optional drizzle-orm peer that pulled tar 6.2.1 (GHSA-23hp-3jrh-7fpw).
+    sqlite3: "-",
     react: "^19.2.7",
     "react-dom": "^19.2.7",
     lexical: "0.46.0",
@@ -108,10 +116,10 @@ test("dependency override policy preserves fork security pins and frozen upstrea
 
 test("Cursor Cloud pins the newest SDK release without the vulnerable Node transport chain", () => {
   const cursorPkg = readJson("packages/adapters/cursor-cloud/package.json");
-  assert.equal(cursorPkg.dependencies["@cursor/sdk"], "1.0.20");
+  assert.equal(cursorPkg.dependencies["@cursor/sdk"], "1.2.0");
 
   const lockfile = readText("pnpm-lock.yaml");
-  assert.match(lockfile, /'@cursor\/sdk@1\.0\.20':/);
+  assert.match(lockfile, /'@cursor\/sdk@1\.2\.0':/);
   assert.doesNotMatch(lockfile, /'@connectrpc\/connect-node@/);
   assert.doesNotMatch(lockfile, /undici@5\.29\.0/);
 });
@@ -170,7 +178,9 @@ test("Help2day source evidence is isolated from publication and runtime activati
   assert.match(evidence, /--runtime-proof-mode/);
   assert.match(evidence, /squash-tree-equivalent/);
   assert.match(evidence, /reviewed provenance tree does not match the reconciliation merge tree/);
-  assert.match(evidence, /heartbeat-settlement-errors\.log/);
+  assert.match(evidence, /sh9-quiet-search\.mjs/);
+  assert.match(evidence, /settlement_scan_status/);
+  assert.doesNotMatch(evidence, /heartbeat-settlement-errors\.log/);
   assert.match(evidence, /assert_no_vitest_fixture_leaks/);
   assert.match(evidence, /PAPERCLIP_RELEASE_EVIDENCE_RUN_ID=/);
   assert.match(evidence, /VITEST_TEMP_BASE="\$\{RUNNER_TEMP:-\/tmp\}"/);

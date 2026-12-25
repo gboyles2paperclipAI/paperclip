@@ -4,8 +4,9 @@ import {
   AGENT_ROLES,
   AGENT_STATUSES,
   INBOX_MINE_ISSUE_STATUS_FILTER,
+  PAUSE_REASONS,
 } from "../constants.js";
-import { agentAdapterTypeSchema } from "../adapter-type.js";
+import { agentAdapterTypeSchema, optionalAgentAdapterTypeSchema } from "../adapter-type.js";
 import { envConfigSchema } from "./secret.js";
 import { trustAuthorizationPolicySchema, trustPresetSchema } from "./trust-policy.js";
 import { agentDesiredSkillSelectionSchema } from "./adapter-skills.js";
@@ -17,6 +18,7 @@ export const agentPermissionsSchema = z.object({
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
   triageAuthority: z.boolean().optional().default(false),
   triageAuthorityFields: z.array(z.string()).optional(),
+  boardOperationsAuthority: z.boolean().optional().default(false),
 }).catchall(z.unknown());
 
 export const agentInstructionsBundleModeSchema = z.enum(["managed", "external"]);
@@ -137,10 +139,21 @@ export const updateAgentSchema = createAgentSchema
   .omit({ permissions: true })
   .partial()
   .extend({
+    role: z.enum(AGENT_ROLES).optional(),
+    adapterType: optionalAgentAdapterTypeSchema,
+    adapterConfig: adapterConfigSchema.optional(),
     runtimeConfig: updateAgentRuntimeConfigSchema.optional(),
+    budgetMonthlyCents: z.number().int().nonnegative().optional(),
     permissions: z.never().optional(),
     replaceAdapterConfig: z.boolean().optional(),
     status: z.enum(AGENT_STATUSES).optional(),
+    /**
+     * Optional pause attribution when status is set to "paused". The service
+     * always stamps pausedAt + pauseReason on a status transition into
+     * "paused" (defaulting pauseReason to "manual") and clears both when the
+     * agent leaves the paused state.
+     */
+    pauseReason: z.enum(PAUSE_REASONS).optional(),
     spentMonthlyCents: z.number().int().nonnegative().optional(),
   });
 
@@ -251,6 +264,7 @@ export const updateAgentPermissionsSchema = z.object({
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
   triageAuthority: z.boolean().optional(),
   triageAuthorityFields: z.array(z.string()).optional(),
+  boardOperationsAuthority: z.boolean().optional(),
 });
 
 export type UpdateAgentPermissions = z.infer<typeof updateAgentPermissionsSchema>;

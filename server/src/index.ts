@@ -42,6 +42,7 @@ import {
   environmentCustomImageService,
   heartbeatService,
   instanceSettingsService,
+  issueThreadInteractionService,
   reconcileBuiltInAgentsOnStartup,
   reconcileCloudUpstreamRunsOnStartup,
   reconcileCodexLocalManagedHomesOnStartup,
@@ -49,6 +50,11 @@ import {
   routineService,
 } from "./services/index.js";
 import { resolveWorktreeRunExecutionActivationState } from "./services/instance-settings.js";
+import {
+  dispatchDecisionContinuations,
+  enforceDecisionFreezeKillSwitch,
+  sweepOrphanedDecisionLeases,
+} from "./services/decision-leases.js";
 import {
   parseAdapterRegistryEnv,
   reconcileAdapterAvailability,
@@ -64,6 +70,7 @@ import { maybePersistWorktreeRuntimePorts } from "./worktree-config.js";
 import { resolvePaperclipInstanceRoot } from "./home-paths.js";
 import { initTelemetry, getTelemetryClient } from "./telemetry.js";
 import { conflict } from "./errors.js";
+import { reapOrphanedCodexAcpProcesses } from "@paperclipai/adapter-utils/acpx-engine/process-lifecycle";
 import type {
   InstanceDatabaseBackupRunResult,
   InstanceDatabaseBackupTrigger,
@@ -112,6 +119,17 @@ export async function startServer(): Promise<StartedServer> {
   await instrumentationReady;
   let config = loadConfig();
   initTelemetry({ enabled: config.telemetryEnabled });
+  try {
+    const orphanReap = await reapOrphanedCodexAcpProcesses(resolvePaperclipInstanceRoot());
+    if (orphanReap.reapedPids.length > 0) {
+      logger.warn(
+        { reapedPids: orphanReap.reapedPids, scannedProcesses: orphanReap.scanned },
+        "reaped orphaned Codex ACP processes from a previous server process",
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, "startup Codex ACP orphan reaping failed");
+  }
   if (process.env.PAPERCLIP_SECRETS_PROVIDER === undefined) {
     process.env.PAPERCLIP_SECRETS_PROVIDER = config.secretsProvider;
   }
@@ -540,6 +558,18 @@ export async function startServer(): Promise<StartedServer> {
   if (accessBackfill.agentMembershipsInserted > 0 || accessBackfill.humanGrantsInserted > 0) {
     logger.info(accessBackfill, "Backfilled principal access compatibility records");
   }
+
+  // Decision-freeze kill switch (ADR R3.5): the switch resolves, never
+  // abandons. With PAPERCLIP_DECISION_FREEZE_DISABLED=1 and live leases this
+  // throws (refusing startup) unless the RESOLVE_ALL companion flag bulk-
+  // resolves every lease as operator_override first.
+  const decisionFreezeKillSwitch = await enforceDecisionFreezeKillSwitch(db as any);
+  if (decisionFreezeKillSwitch.state === "bulk_resolved") {
+    logger.warn(
+      { resolvedLeaseIds: decisionFreezeKillSwitch.resolvedLeaseIds },
+      "decision-freeze kill switch bulk-resolved active leases as operator_override",
+    );
+  }
   if (config.deploymentMode === "authenticated") {
     const {
       createBetterAuthHandler,
@@ -845,6 +875,7 @@ export async function startServer(): Promise<StartedServer> {
     drainHeartbeatRunsForShutdown = heartbeat.drainRunningRunsForShutdown;
     const environmentCustomImages = environmentCustomImageService(db as any, { pluginWorkerManager });
     const routines = routineService(db as any, { pluginWorkerManager, providerCooldownService });
+    const interactionLifecycle = issueThreadInteractionService(db as any);
     const worktreeRunExecutionActivation = await resolveWorktreeRunExecutionActivationState({
       getExperimental: () => instanceSettingsService(db).getExperimental(),
     });
@@ -945,6 +976,29 @@ export async function startServer(): Promise<StartedServer> {
       logger.warn({ ...setupCleanup }, "startup environment customImage setup cleanup changed sessions");
     }
 
+    const startupInteractionExpiry = await interactionLifecycle.expireDueOperatorInteractions();
+    if (startupInteractionExpiry.expired > 0) {
+      logger.warn(
+        { expired: startupInteractionExpiry.expired, reissued: startupInteractionExpiry.reissued },
+        "startup operator-interaction expiry processed cards",
+      );
+    }
+
+    // Decision continuation outbox (ADR R2.7/R2.10): deliver any continuation
+    // written before a crash/restart exactly once before timers resume.
+    try {
+      const startupOrphanSweep = await sweepOrphanedDecisionLeases(db as any);
+      if (startupOrphanSweep.resolved > 0) {
+        logger.warn({ ...startupOrphanSweep }, "startup orphaned decision-lease sweep resolved leases");
+      }
+      const startupOutbox = await dispatchDecisionContinuations(db as any, { enqueueWakeup: heartbeat.wakeup });
+      if (startupOutbox.delivered > 0 || startupOutbox.failed > 0 || startupOutbox.deadLettered > 0) {
+        logger.warn({ ...startupOutbox }, "startup decision continuation outbox dispatch ran");
+      }
+    } catch (err) {
+      logger.error({ err }, "startup decision-lease sweep failed");
+    }
+
     heartbeatSchedulerInterval = setInterval(() => {
       // Async so the suppression checks below can honor the override-aware
       // resolver (e.g. worktree run-execution opt-in). The gated work is still
@@ -993,6 +1047,41 @@ export async function startServer(): Promise<StartedServer> {
         })
         .catch((err) => {
           logger.error({ err }, "environment customImage setup cleanup failed");
+        }));
+
+      trackHeartbeatSchedulerWork(interactionLifecycle
+        .expireDueOperatorInteractions()
+        .then((result) => {
+          if (result.expired > 0) {
+            logger.warn(
+              { expired: result.expired, reissued: result.reissued },
+              "operator-interaction expiry processed cards",
+            );
+          }
+        })
+        .catch((err) => {
+          logger.error({ err }, "operator-interaction expiry failed");
+        }));
+
+      // Decision-lease integrity sweeps (ADR R2.7): orphaned-lease repair,
+      // then exactly-once continuation delivery through the outbox.
+      trackHeartbeatSchedulerWork(sweepOrphanedDecisionLeases(db as any)
+        .then((result) => {
+          if (result.resolved > 0) {
+            logger.warn({ ...result }, "orphaned decision-lease sweep resolved leases");
+          }
+        })
+        .catch((err) => {
+          logger.error({ err }, "orphaned decision-lease sweep failed");
+        }));
+      trackHeartbeatSchedulerWork(dispatchDecisionContinuations(db as any, { enqueueWakeup: heartbeat.wakeup })
+        .then((result) => {
+          if (result.delivered > 0 || result.failed > 0 || result.deadLettered > 0) {
+            logger.warn({ ...result }, "decision continuation outbox dispatch ran");
+          }
+        })
+        .catch((err) => {
+          logger.error({ err }, "decision continuation outbox dispatch failed");
         }));
 
       if (heartbeatSchedulerStopped) return;

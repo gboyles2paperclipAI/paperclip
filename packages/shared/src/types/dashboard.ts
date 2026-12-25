@@ -39,7 +39,13 @@ export interface DashboardSummary {
     done: number;
   };
   costs: {
+    /** Month-to-date billed cents; budget utilization uses this amount. */
     monthSpendCents: number;
+    /** Actual billed cents from the cost ledger (metered API, overage, etc.). */
+    monthBilledCents: number;
+    /** Usage-derived estimated cents for subscription-included runs. */
+    monthEstimatedCents: number;
+    estimatedSubscriptionCents?: number;
     monthBudgetCents: number;
     monthUtilizationPercent: number;
   };
