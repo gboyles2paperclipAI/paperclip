@@ -153,6 +153,42 @@ describe("server logger error allowlist", () => {
     expect(JSON.parse(written[0]!)).toMatchObject({ msg: "Error logged", err: { type: "TypeError" } });
   });
 
+  it.each([
+    ["a throwing prototype trap", () => new Proxy(new Error(), {
+      getPrototypeOf() { throw new Error(SYNTHETIC_CREDENTIAL); },
+    })],
+    ["a throwing err accessor", () => ({
+      get err() { throw new Error(SYNTHETIC_CREDENTIAL); },
+    })],
+    ["a throwing msg accessor", () => ({
+      err: new Error(SYNTHETIC_CREDENTIAL),
+      get msg() { throw new Error(SYNTHETIC_CREDENTIAL); },
+    })],
+  ] as const)("writes a safe fallback when inspecting %s", (_kind, makeInput) => {
+    const start = lines.length;
+    expect(() => logger.error(makeInput())).not.toThrow();
+    const written = lines.slice(start);
+    expect(written).toHaveLength(1);
+    const [line] = written;
+    expect(line!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
+    expect(JSON.parse(line!)).toMatchObject({ level: 50, msg: "Error logged", err: { type: "Error" } });
+  });
+
+  it("reads the err field once and retains other log fields", () => {
+    const err = vi.fn()
+      .mockReturnValueOnce(new TypeError(SYNTHETIC_CREDENTIAL))
+      .mockImplementation(() => { throw new Error(SYNTHETIC_CREDENTIAL); });
+    const start = lines.length;
+    logger.warn({ requestId: "request-1", get err() { return err(); } });
+    expect(err).toHaveBeenCalledTimes(1);
+    const written = lines.slice(start);
+    expect(written).toHaveLength(1);
+    expect(written[0]!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
+    expect(JSON.parse(written[0]!)).toMatchObject({
+      msg: "Error logged", err: { type: "TypeError" }, requestId: "request-1",
+    });
+  });
+
   it("serializes the error logged by the issue attachment deletion route", async () => {
     const { issueRoutes } = await import("../routes/issues.js");
     const { errorHandler } = await import("../middleware/error-handler.js");

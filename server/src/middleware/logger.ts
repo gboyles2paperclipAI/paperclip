@@ -74,15 +74,20 @@ export const logger = pino({
   hooks: {
     logMethod(args, method) {
       const [value, message] = args;
-      // Pino normally derives msg from the original error before serialization.
-      if (value instanceof Error || types.isNativeError(value)) {
-        args[0] = { err: value };
-        if (message === undefined) args[1] = "Error logged";
-      } else if (
-        message === undefined && value !== null && typeof value === "object"
-        && "err" in value && value.err && (!("msg" in value) || value.msg === undefined)
-      ) {
-        args[1] = "Error logged";
+      try {
+        // Pino normally derives msg from the original error before serialization.
+        if (value instanceof Error || types.isNativeError(value)) {
+          args[0] = { err: value };
+          if (message === undefined) args[1] = "Error logged";
+        } else if (message === undefined && value !== null && typeof value === "object" && "err" in value) {
+          // Pass a snapshot so Pino does not re-read the record's accessors.
+          const record = { ...value };
+          args[0] = record;
+          if (record.err && (!("msg" in record) || record.msg === undefined)) args[1] = "Error logged";
+        }
+      } catch {
+        // The original value and the inspection error may both contain sensitive data.
+        args = [{ err: null }, "Error logged"];
       }
       method.apply(this, args);
     },
