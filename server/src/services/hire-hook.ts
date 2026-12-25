@@ -78,7 +78,7 @@ export async function notifyHireApproved(
     }
 
     logger.warn(
-      { companyId, agentId, adapterType, source, sourceId, error: result.error, detail: result.detail },
+      { companyId, agentId, adapterType, source, sourceId, error: result.error },
       "hire hook: adapter returned failure",
     );
     await logActivity(db, {

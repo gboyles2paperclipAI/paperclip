@@ -8625,8 +8625,7 @@ export function issueRoutes(
               assigneeAgentId: existing.assigneeAgentId,
               assigneeUserId: existing.assigneeUserId,
             },
-            error: err.message,
-            details: err.details,
+            error: err,
           },
           "issue update rejected with 422",
         );

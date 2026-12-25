@@ -223,7 +223,7 @@ export async function enqueueBrokerOperationForApprovedDecision(
   const parsedBlock = storedBrokerOperationBlockSchema.safeParse(rawBlock);
   if (!parsedBlock.success) {
     logger.warn(
-      { approvalId: approval.id, validation: parsedBlock.error.issues },
+      { approvalId: approval.id, err: parsedBlock.error },
       "approved broker operation request does not parse; refusing enqueue",
     );
     return { outcome: "refused", reason: "broker_operation_request_invalid" };

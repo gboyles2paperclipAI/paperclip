@@ -30,9 +30,40 @@ const sharedOpts = {
   singleLine: true,
 };
 
+const MAX_ERROR_FIELD_LENGTH = 64;
+
+function serializeError(value: unknown): { type: string; code?: string | number } {
+  const fallback = { type: "Error" };
+  if (value === null || typeof value !== "object") return fallback;
+
+  // Thrown values can have accessors or be proxies. Logging them must not throw.
+  try {
+    const name: unknown = Object.getPrototypeOf(value)?.constructor?.name;
+    const type = typeof name === "string" && name.length > 0 && name.length <= MAX_ERROR_FIELD_LENGTH
+      ? name
+      : fallback.type;
+    const code: unknown = Reflect.get(value, "code");
+    if (
+      (typeof code === "string" && code.length <= MAX_ERROR_FIELD_LENGTH)
+      || (typeof code === "number" && Number.isFinite(code))
+    ) {
+      return { type, code };
+    }
+    return { type };
+  } catch {
+    return fallback;
+  }
+}
+
 export const logger = pino({
   level: "debug",
   redact: ["req.headers.authorization"],
+  serializers: {
+    err: serializeError,
+    error: serializeError,
+    providerErr: serializeError,
+    cleanupError: serializeError,
+  },
 }, pino.transport({
   targets: [
     {

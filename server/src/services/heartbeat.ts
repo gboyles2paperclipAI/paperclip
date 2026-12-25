@@ -13170,7 +13170,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               runId: run.id,
               issueId,
               executionWorkspaceCwd: executionWorkspace.cwd,
-              cleanupError: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+              cleanupError,
             },
             "Failed to cleanup realized execution workspace after persistence failure",
           );
