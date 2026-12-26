@@ -72,6 +72,7 @@ import {
   assertInstanceAdmin,
   getActorInfo,
 } from "./authz.js";
+import { redactSensitive } from "../middleware/redact-sensitive.js";
 import { validateInstanceConfig } from "../services/plugin-config-validator.js";
 import {
   findLocalFolderDeclaration,
@@ -1222,7 +1223,7 @@ export function pluginRoutes(
       },
       method: req.method,
       url: req.originalUrl,
-      reqBody: req.body,
+      reqBody: redactSensitive(req.body),
       reqParams: req.params,
       reqQuery: req.query,
     };
