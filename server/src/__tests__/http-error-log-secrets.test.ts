@@ -165,7 +165,7 @@ describe("HTTP error log redaction", () => {
   });
 
   it.each(["value", "clientSeCrEt", "renewalToKeN", "dbPaSsWoRd", "signingKeY"])(
-    "keeps %s out of failed secret-create diagnostics at every depth",
+    "keeps nested %s fields out of logs for rejected secret-create requests",
     async (key) => {
       const fixture = { [key]: SENTINEL };
       const props = await logRequest("post", CREATE, {

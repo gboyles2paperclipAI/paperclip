@@ -5,7 +5,6 @@ import { HttpError } from "../errors.js";
 import { trackErrorHandlerCrash } from "@paperclipai/shared/telemetry";
 import { getTelemetryClient } from "../telemetry.js";
 import { COMPANY_IMPORT_API_PATH } from "../routes/company-import-paths.js";
-import { redactSensitive } from "./redact-sensitive.js";
 import { logger } from "./logger.js";
 import {
   recordResponsibleUserDenialOnActiveRun,
@@ -30,7 +29,6 @@ function attachErrorContext(
     error: payload,
     method: req.method,
     url: req.originalUrl,
-    reqBody: redactSensitive(req.body),
     reqParams: req.params,
     reqQuery: req.query,
   } satisfies ErrorContext;

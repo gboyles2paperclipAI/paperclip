@@ -87,11 +87,12 @@ describe("errorHandler", () => {
     expect(res.__errorContext?.error?.message).toBe("db exploded");
   });
 
-  it("masks failed secret-write fields before attaching the request body", () => {
+  it("omits failed request bodies without reading their fields", () => {
+    const readValue = vi.fn(() => "synthetic-fixture");
     const body = {
-      name: "fixture",
-      value: "synthetic-fixture",
-      nested: [{ customToKeN: "synthetic-fixture" }],
+      get value() {
+        return readValue();
+      },
     };
     const req = { ...makeReq(), method: "POST", originalUrl: "/api/companies/test/secrets", body };
     const res = makeRes() as Response & { __errorContext?: { reqBody?: unknown } };
@@ -100,12 +101,10 @@ describe("errorHandler", () => {
     errorHandler(new HttpError(500, "simulated write failure"), req, res, next);
 
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.__errorContext?.reqBody).toEqual({
-      name: "fixture",
-      value: "[REDACTED]",
-      nested: [{ customToKeN: "[REDACTED]" }],
-    });
-    expect(req.body).toEqual(body);
+    expect(res.__errorContext).toBeDefined();
+    expect(res.__errorContext).not.toHaveProperty("reqBody");
+    expect(readValue).not.toHaveBeenCalled();
+    expect(req.body).toBe(body);
   });
 
   it("records responsible-user denial codes on the active agent run", () => {
