@@ -53,7 +53,10 @@ const ERROR_CODES = [
   "ETIMEDOUT",
 ] as const;
 
-function serializeError(value: unknown): { type: string; code?: string } {
+const UNREADABLE_ERROR = "[unreadable]";
+
+function serializeError(value: unknown): { type: string; code?: string } | typeof UNREADABLE_ERROR {
+  if (value === UNREADABLE_ERROR) return UNREADABLE_ERROR;
   const fallback = { type: "Error" };
   if (value === null || typeof value !== "object") return fallback;
 
@@ -64,8 +67,21 @@ function serializeError(value: unknown): { type: string; code?: string } {
     const code = ERROR_CODES.find((knownCode) => knownCode === rawCode);
     return code === undefined ? { type } : { type, code };
   } catch {
-    return fallback;
+    return UNREADABLE_ERROR;
   }
+}
+
+const errorSerializers = {
+  err: serializeError,
+  error: serializeError,
+  providerErr: serializeError,
+  cleanupError: serializeError,
+};
+
+function inspectErrorMessage(value: unknown) {
+  // A getter or proxy can throw on message access. Discard the value even
+  // when it is readable; only explicit log messages may reach the transport.
+  if (value !== null && typeof value === "object") Reflect.get(value, "message");
 }
 
 export const logger = pino({
@@ -74,30 +90,39 @@ export const logger = pino({
   hooks: {
     logMethod(args, method) {
       const [value, message] = args;
+      let errorField = "err";
       try {
         // Pino normally derives msg from the original error before serialization.
         if (value instanceof Error || types.isNativeError(value)) {
+          inspectErrorMessage(value);
           args[0] = { err: value };
           if (message === undefined) args[1] = "Error logged";
-        } else if (message === undefined && value !== null && typeof value === "object" && "err" in value) {
-          // Pass a snapshot so Pino does not re-read the record's accessors.
-          const record = { ...value };
-          args[0] = record;
-          if (record.err && (!("msg" in record) || record.msg === undefined)) args[1] = "Error logged";
+        } else if (value !== null && typeof value === "object") {
+          const fields = Object.keys(value);
+          const firstErrorField = fields.find((field) => Object.hasOwn(errorSerializers, field));
+          if (firstErrorField !== undefined) {
+            // Snapshot error records before Pino reads any of their accessors.
+            errorField = firstErrorField;
+            const record = Object.fromEntries(fields.map((field) => {
+              const isErrorField = Object.hasOwn(errorSerializers, field);
+              if (isErrorField) errorField = field;
+              const fieldValue: unknown = Reflect.get(value, field);
+              if (isErrorField) inspectErrorMessage(fieldValue);
+              return [field, fieldValue];
+            }));
+            args[0] = record;
+            if (message === undefined && record.msg === undefined) args[1] = "Error logged";
+          }
         }
+        method.apply(this, args);
       } catch {
-        // The original value and the inspection error may both contain sensitive data.
-        args = [{ err: null }, "Error logged"];
+        // Pino also reads properties before invoking serializers. Never retry
+        // with the original record, message, or exception.
+        method.apply(this, [{ [errorField]: UNREADABLE_ERROR }, "Error logged"]);
       }
-      method.apply(this, args);
     },
   },
-  serializers: {
-    err: serializeError,
-    error: serializeError,
-    providerErr: serializeError,
-    cleanupError: serializeError,
-  },
+  serializers: errorSerializers,
 }, pino.transport({
   targets: [
     {

@@ -164,6 +164,12 @@ describe("server logger error allowlist", () => {
       err: new Error(SYNTHETIC_CREDENTIAL),
       get msg() { throw new Error(SYNTHETIC_CREDENTIAL); },
     })],
+    ["an error-like value with a throwing message accessor", () => ({
+      err: { get message() { throw new Error(SYNTHETIC_CREDENTIAL); } },
+    })],
+    ["a proxy with a throwing get trap", () => new Proxy({ err: new Error() }, {
+      get() { throw new Error(SYNTHETIC_CREDENTIAL); },
+    })],
   ] as const)("writes a safe fallback when inspecting %s", (_kind, makeInput) => {
     const start = lines.length;
     expect(() => logger.error(makeInput())).not.toThrow();
@@ -171,7 +177,35 @@ describe("server logger error allowlist", () => {
     expect(written).toHaveLength(1);
     const [line] = written;
     expect(line!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
-    expect(JSON.parse(line!)).toMatchObject({ level: 50, msg: "Error logged", err: { type: "Error" } });
+    expect(JSON.parse(line!)).toMatchObject({ level: 50, msg: "Error logged", err: "[unreadable]" });
+  });
+
+  it.each(["err", "error", "providerErr", "cleanupError"])(
+    "writes a safe fallback for a throwing %s accessor with an explicit message",
+    (key) => {
+      const record = {
+        requestId: SYNTHETIC_CREDENTIAL,
+        get [key]() { throw new Error(SYNTHETIC_CREDENTIAL); },
+      };
+      const start = lines.length;
+      expect(() => logger.warn(record, "provider operation failed")).not.toThrow();
+      const written = lines.slice(start);
+      expect(written).toHaveLength(1);
+      expect(written[0]!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
+      expect(JSON.parse(written[0]!)).toMatchObject({ level: 40, msg: "Error logged", [key]: "[unreadable]" });
+    },
+  );
+
+  it("guards a Pino accessor read after argument inspection", () => {
+    const record = {
+      get method() { throw new Error(SYNTHETIC_CREDENTIAL); },
+    };
+    const start = lines.length;
+    expect(() => logger.error(record, "operation failed")).not.toThrow();
+    const written = lines.slice(start);
+    expect(written).toHaveLength(1);
+    expect(written[0]!.includes(SYNTHETIC_CREDENTIAL)).toBe(false);
+    expect(JSON.parse(written[0]!)).toMatchObject({ level: 50, msg: "Error logged", err: "[unreadable]" });
   });
 
   it("reads the err field once and retains other log fields", () => {
