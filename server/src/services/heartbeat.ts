@@ -237,6 +237,7 @@ import {
   type CurrentUserRedactionOptions,
 } from "../log-redaction.js";
 import { REDACTED_EVENT_VALUE, redactEventPayload, redactSensitiveText } from "../redaction.js";
+import { createHeartbeatSecretMask } from "./heartbeat-secret-mask.js";
 import {
   hasSessionCompactionThresholds,
   resolveSessionCompactionPolicy,
@@ -715,6 +716,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
   projectEnv: unknown;
   routineEnv?: unknown;
   secretsSvc: RuntimeConfigSecretResolver;
+  onResolvedSecretValue?: (value: string) => void;
   trustPreset?: TrustPresetResolution;
   requiredScopedEnvBinding?: {
     keys: string[];
@@ -897,6 +899,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
               ...(lowTrustAllowedBindingIds !== undefined ? { allowedBindingIds: lowTrustAllowedBindingIds } : {}),
             }
           : undefined,
+        input.onResolvedSecretValue,
       )
     : { env: {}, secretKeys: new Set<string>(), manifest: [] };
   const { config: resolvedConfig, secretKeys, manifest } = await input.secretsSvc.resolveAdapterConfigForRuntime(
@@ -915,7 +918,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
           ...(lowTrustAllowedBindingIds !== undefined ? { allowedBindingIds: lowTrustAllowedBindingIds } : {}),
         }
       : undefined,
-    { adapterType: input.adapterType ?? null },
+    { adapterType: input.adapterType ?? null, onResolvedSecretValue: input.onResolvedSecretValue },
   );
   if (Object.keys(environmentEnvResolution.env).length > 0) {
     resolvedConfig.env = {
@@ -943,6 +946,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
               ...(lowTrustAllowedBindingIds !== undefined ? { allowedBindingIds: lowTrustAllowedBindingIds } : {}),
             }
           : undefined,
+        input.onResolvedSecretValue,
       )
     : { env: {}, secretKeys: new Set<string>(), manifest: [] };
   if (Object.keys(projectEnvResolution.env).length > 0) {
@@ -971,6 +975,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
               ...(lowTrustAllowedBindingIds !== undefined ? { allowedBindingIds: lowTrustAllowedBindingIds } : {}),
             }
           : undefined,
+        input.onResolvedSecretValue,
       )
     : { env: {}, secretKeys: new Set<string>(), manifest: [] };
   if (Object.keys(routineEnvResolution.env).length > 0) {
@@ -12266,6 +12271,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     }
 
     let runScratch: HeartbeatRunScratch | null = null;
+    const resolvedSecretValues = new Set<string>();
 
     try {
     const agent = await getAgent(run.agentId);
@@ -12762,6 +12768,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       projectEnv: projectContext?.env ?? null,
       routineEnv: routineEnvContext.env,
       secretsSvc,
+      onResolvedSecretValue: (value) => {
+        if (value) resolvedSecretValues.add(value);
+      },
       trustPreset,
       requiredScopedEnvBinding: pushCapabilityPreflightRequired
         ? {
@@ -12773,6 +12782,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
         : undefined,
     });
+    const secretMask = createHeartbeatSecretMask(resolvedSecretValues);
     if (secretManifest.length > 0) {
       context.paperclipSecrets = {
         manifest: secretManifest,
@@ -13529,6 +13539,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
     let seq = 1;
     let handle: RunLogHandle | null = null;
+    const logMasks = { stdout: secretMask.stream(), stderr: secretMask.stream() };
+    let flushPendingRunLog: (() => Promise<void>) | undefined;
     let stdoutExcerpt = "";
     let stderrExcerpt = "";
     let outputSeq = Number(run.lastOutputSeq ?? 0);
@@ -13648,7 +13660,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         .where(eq(heartbeatRuns.id, runId));
 
       const currentUserRedactionOptions = await getCurrentUserRedactionOptions();
-      const onLog = async (stream: "stdout" | "stderr", chunk: string) => {
+      const persistLogChunk = async (stream: "stdout" | "stderr", chunk: string) => {
         const sanitizedChunk = compactRunLogChunk(
           redactCurrentUserText(chunk, currentUserRedactionOptions),
         );
@@ -13717,6 +13729,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             truncated: payloadChunk.length !== sanitizedChunk.length,
           },
         });
+      };
+      const onLog = async (stream: "stdout" | "stderr", chunk: string) => {
+        const masked = logMasks[stream].push(chunk);
+        if (masked) await persistLogChunk(stream, masked);
+      };
+      flushPendingRunLog = async () => {
+        for (const stream of ["stdout", "stderr"] as const) {
+          const tail = logMasks[stream].drain();
+          if (tail) await persistLogChunk(stream, tail);
+        }
       };
       if (runScopedMentionedSkillKeys.length > 0) {
         await onLog(
@@ -14081,7 +14103,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // and surface the original error to the caller.
         try {
           await recordWorkspaceFinalize("failed", {
-            errorMessage: adapterErr instanceof Error ? adapterErr.message : String(adapterErr),
+            errorMessage: secretMask.text(adapterErr instanceof Error ? adapterErr.message : String(adapterErr)),
           });
         } catch (recordErr) {
           logger.warn(
@@ -14169,15 +14191,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         usageBasis: adapterResult.usageBasis ?? null,
       });
       const normalizedUsage = sessionUsageResolution.normalizedUsage;
-      const runErrorMessage =
+      const adapterErrorMessage = adapterResult.errorMessage == null
+        ? adapterResult.errorMessage
+        : secretMask.text(adapterResult.errorMessage);
+      const maskedRunErrorMessage =
         outcome === "cancelled"
-          ? (latestRun?.error ?? adapterResult.errorMessage ?? "Cancelled")
+          ? (latestRun?.error == null ? (adapterErrorMessage ?? "Cancelled") : secretMask.text(latestRun.error))
           : outcome === "succeeded"
             ? null
-            : redactCurrentUserText(
-                adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
-                currentUserRedactionOptions,
-              );
+            : (adapterErrorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"));
+      const runErrorMessage = maskedRunErrorMessage === null
+        ? null
+        : redactCurrentUserText(maskedRunErrorMessage, currentUserRedactionOptions);
       const recordedResponsibleUserDenialCode =
         normalizeResponsibleUserDenialCode(latestRun?.errorCode);
       const runErrorCode =
@@ -14191,6 +14216,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
       if (handle) {
+        await flushPendingRunLog();
         logSummary = await runLogStore.finalize(handle);
       }
       const finalLogBytes = logSummary?.bytes;
@@ -14245,7 +14271,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             } as Record<string, unknown>)
           : null;
 
-      const persistedResultJson = mergeHeartbeatRunResultJson(
+      const persistedResultJson = secretMask.record(mergeHeartbeatRunResultJson(
         mergeRunStopMetadataForAgent(agent, outcome, {
           resultJson: mergeModelProfileRunMetadata(
             mergeAdapterRecoveryMetadata({
@@ -14262,7 +14288,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           errorMessage: runErrorMessage,
         }),
         adapterResult.summary ?? null,
-      );
+      ));
 
       const persistedRunWrite = await setRunStatusIfRunning(run.id, status, {
         finishedAt: new Date(),
@@ -14432,7 +14458,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
 
       if (finalizedRun) {
-        await updateRuntimeState(agent, finalizedRun, adapterResult, {
+        await updateRuntimeState(agent, finalizedRun, {
+          ...adapterResult,
+          errorMessage: adapterErrorMessage,
+        }, {
           legacySessionId: nextSessionState.legacySessionId,
         }, normalizedUsage);
         if (taskKey) {
@@ -14454,7 +14483,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               ),
               sessionDisplayId: nextSessionState.displayId,
               lastRunId: finalizedRun.id,
-              lastError: outcome === "succeeded" ? null : (adapterResult.errorMessage ?? "run_failed"),
+              lastError: outcome === "succeeded" ? null : (adapterErrorMessage ?? "run_failed"),
             });
           }
         }
@@ -14462,7 +14491,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       await finalizeAgentStatus(
         agent.id,
         outcome,
-        outcome === "succeeded" ? null : (adapterResult.errorMessage ?? null),
+        outcome === "succeeded" ? null : (adapterErrorMessage ?? null),
         {
           keepIdleOnFailure:
             outcome === "failed" &&
@@ -14471,7 +14500,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       );
     } catch (err) {
       const message = redactCurrentUserText(
-        err instanceof Error ? err.message : "Unknown adapter failure",
+        secretMask.text(err instanceof Error ? err.message : "Unknown adapter failure"),
         await getCurrentUserRedactionOptions(),
       );
       const workspaceValidationFailure = isWorkspaceValidationFailure(err) ? err : null;
@@ -14483,11 +14512,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         ?? configurationIncompleteFailure?.code
         ?? recordedResponsibleUserDenialCode
         ?? "adapter_failed";
-      logger.error({ err, runId }, "heartbeat execution failed");
+      logger.error(
+        resolvedSecretValues.size > 0 ? { runId, error: message } : { runId, err },
+        "heartbeat execution failed",
+      );
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
       if (handle) {
         try {
+          await flushPendingRunLog?.();
           logSummary = await runLogStore.finalize(handle);
         } catch (finalizeErr) {
           logger.warn({ err: finalizeErr, runId }, "failed to finalize run log after error");
@@ -14505,11 +14538,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         error: message,
         errorCode: failureErrorCode,
         finishedAt: new Date(),
-        resultJson: mergeRunStopMetadataForAgent(agent, "failed", {
+        resultJson: secretMask.record(mergeRunStopMetadataForAgent(agent, "failed", {
           errorCode: failureErrorCode,
           errorMessage: message,
           resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson ?? null,
-        }),
+        })),
         stdoutExcerpt,
         stderrExcerpt,
         logBytes: logSummary?.bytes,
@@ -14607,8 +14640,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     } catch (outerErr) {
           // Setup code before adapter.execute threw (e.g. ensureRuntimeState, resolveWorkspaceForRun).
           // The inner catch did not fire, so we must record the failure here.
+          const setupSecretMask = createHeartbeatSecretMask(resolvedSecretValues);
           const message = redactCurrentUserText(
-            outerErr instanceof Error ? outerErr.message : "Unknown setup failure",
+            setupSecretMask.text(outerErr instanceof Error ? outerErr.message : "Unknown setup failure"),
             await getCurrentUserRedactionOptions(),
           );
           // A missing secret/env binding is a known pre-dispatch configuration gap,
@@ -14623,19 +14657,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             configurationIncompleteSetupFailure?.code ??
             recordedResponsibleUserDenialCode ??
             "setup_failed";
-          logger.error({ err: outerErr, runId }, "heartbeat execution setup failed");
+          logger.error(
+            resolvedSecretValues.size > 0 ? { runId, error: message } : { runId, err: outerErr },
+            "heartbeat execution setup failed",
+          );
           const setupFailureAgent = await getAgent(run.agentId).catch(() => null);
           const setupFailureWrite = await setRunStatusIfRunning(runId, "failed", {
             error: message,
             errorCode: setupFailureErrorCode,
             finishedAt: new Date(),
             ...(setupFailureAgent ? {
-              resultJson: mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
+              resultJson: setupSecretMask.record(mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
                 errorCode: setupFailureErrorCode,
                 errorMessage: message,
                 resultJson:
                   workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson ?? null,
-              }),
+              })),
             } : {}),
           }).catch(() => ({ run: null, updated: false as const }));
           if (!setupFailureWrite.updated) {

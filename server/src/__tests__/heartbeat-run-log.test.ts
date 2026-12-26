@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHeartbeatSecretMask } from "../services/heartbeat-secret-mask.js";
 import { compactRunLogChunk } from "../services/heartbeat.js";
 
 describe("compactRunLogChunk", () => {
@@ -93,5 +94,25 @@ describe("compactRunLogChunk", () => {
 
     expect(compacted).toBe("connect ***REDACTED***");
     expect(compacted).not.toContain(rawDatabaseUrl);
+  });
+});
+
+describe("heartbeat run secret masking", () => {
+  it("masks overlapping bound values when a longer match spans chunks", () => {
+    const mask = createHeartbeatSecretMask(["fictional", "fictional-value"]).stream();
+
+    expect(mask.push("stdout fictional")).toBe("stdout ");
+    expect(mask.push("-value and fic")).toBe("***REDACTED*** and ");
+    expect(mask.drain()).toBe("fic");
+  });
+
+  it("masks JSON-escaped text and keeps adjacent output", () => {
+    const value = 'fictional "value"\nwith newline';
+    const mask = createHeartbeatSecretMask([value, ""]).stream();
+
+    expect(mask.push(JSON.stringify({ text: value, count: 2 }))).toBe(
+      '{"text":"***REDACTED***","count":2}',
+    );
+    expect(mask.drain()).toBe("");
   });
 });

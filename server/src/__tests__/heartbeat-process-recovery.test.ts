@@ -43,11 +43,13 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { runningProcesses } from "../adapters/index.ts";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "../adapters/types.js";
+import { getRunLogStore } from "../services/run-log-store.js";
 const mockTelemetryClient = vi.hoisted(() => ({ track: vi.fn() }));
 const mockTrackAgentFirstHeartbeat = vi.hoisted(() => vi.fn());
 const mockTerminateLocalService = vi.hoisted(() => vi.fn());
 const mockAdapterExecute = vi.hoisted(() =>
-  vi.fn(async () => ({
+  vi.fn(async (_context: AdapterExecutionContext): Promise<AdapterExecutionResult> => ({
     exitCode: 0,
     signal: null,
     timedOut: false,
@@ -2372,6 +2374,77 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       return rows.find((comment) => comment.body.includes("workspace failed validation")) ?? null;
     });
     expect(validationComment).toBeTruthy();
+  });
+
+  it.each(["returned", "thrown"])("masks bound secrets in persisted output and %s adapter errors", async (failure) => {
+    const { companyId, agentId, runId } = await seedQueuedIssueRunFixture();
+    const synthetic = "synthetic-bound-value.+[with-symbols]";
+    const mask = "***REDACTED***";
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: "synthetic-output-fixture",
+      provider: "local_encrypted",
+      value: synthetic,
+    });
+    await svc.createBinding({
+      companyId,
+      secretId: secret.id,
+      targetType: "agent",
+      targetId: agentId,
+      configPath: "env.OUTPUT_FIXTURE",
+    });
+    await db.update(agents).set({
+      adapterConfig: {
+        env: { OUTPUT_FIXTURE: { type: "secret_ref", secretId: secret.id, version: "latest" } },
+      },
+    }).where(eq(agents.id, agentId));
+
+    mockAdapterExecute.mockImplementationOnce(async ({ config, onLog }) => {
+      const value = (config.env as Record<string, string>).OUTPUT_FIXTURE;
+      expect(value).toBe(synthetic);
+      await onLog("stdout", `stdout: ${value} ${value}\n`);
+      await onLog("stderr", `stderr: ${value.slice(0, 13)}`);
+      await onLog("stderr", `${value.slice(13)} done\n`);
+      if (failure === "thrown") throw new Error(`failed: ${value}`);
+      return {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        errorMessage: `failed: ${value}`,
+        resultJson: { result: `result: ${value}`, data: [{ text: value }, 42, null] },
+        summary: `summary: ${value}`,
+      };
+    });
+
+    const heartbeat = heartbeatService(db);
+    await heartbeat.resumeQueuedRuns();
+    await waitForRunToSettle(heartbeat, runId, 5_000);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run?.status).toBe("failed");
+    expect(run?.logRef).toBeTruthy();
+    const log = await getRunLogStore().read({ store: "local_file", logRef: run!.logRef! });
+    const logText = log.content.trim().split("\n").map((line) => {
+      return (JSON.parse(line) as { chunk: string }).chunk;
+    }).join("");
+    expect([
+      run?.stdoutExcerpt?.includes(synthetic),
+      run?.stderrExcerpt?.includes(synthetic),
+      run?.error?.includes(synthetic),
+      JSON.stringify(run?.resultJson).includes(synthetic),
+      logText.includes(synthetic),
+    ]).toEqual([false, false, false, false, false]);
+    expect(logText).toContain(`stdout: ${mask} ${mask}`);
+    expect(logText).toContain(`stderr: ${mask} done`);
+    expect(run?.stdoutExcerpt).toContain(`stdout: ${mask} ${mask}`);
+    expect(run?.stderrExcerpt).toContain(`stderr: ${mask} done`);
+    expect(run?.error).toBe(`failed: ${mask}`);
+    if (failure === "returned") {
+      expect(run?.resultJson).toMatchObject({
+        result: `result: ${mask}`,
+        data: [{ text: mask }, 42, null],
+        summary: `summary: ${mask}`,
+      });
+    }
   });
 
   it("blocks before dispatch when a declared secret ref has no binding instead of emitting an opaque setup failure", async () => {
