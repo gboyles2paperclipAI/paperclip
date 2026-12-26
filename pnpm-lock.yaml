@@ -14,7 +14,6 @@ overrides:
   zod@>=4.0.0 <4.6.6: 4.6.7
   proxy-addr@<2.0.8: 2.0.8
   tar@<8.2.1: 8.2.1
-  node-gyp@11.5.0>tar: ^7.4.3
   sqlite3: '-'
   react: ^19.2.7
   react-dom: ^19.2.7
@@ -33,6 +32,9 @@ patchedDependencies:
   embedded-postgres@18.1.0-beta.16:
     hash: fcyjkrvynpbxo4dmtk2e26olum
     path: patches/embedded-postgres@18.1.0-beta.16.patch
+  node-gyp@11.5.0:
+    hash: ecweklpmvsbhjjkum7cjdixvu4
+    path: patches/node-gyp@11.5.0.patch
 
 importers:
 
@@ -2737,10 +2739,6 @@ packages:
   '@isaacs/cliui@8.0.2':
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
     engines: {node: '>=12'}
-
-  '@isaacs/fs-minipass@4.0.1':
-    resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
-    engines: {node: '>=18.0.0'}
 
   '@isaacs/nonrecursive-glob-match@1.0.3':
     resolution: {integrity: sha512-SI7kyKHq4XXDRozw+r9GlRZkia1ZkFrpLW98r2IC2Bpr8YkFGE3fvjzmxCG0x78A++69HmDNrDvSMYBZmHGpKA==}
@@ -5508,10 +5506,6 @@ packages:
   chownr@1.1.4:
     resolution: {integrity: sha512-jJ0bqzaylmJtVnNgzTeSOs8DPavpbYgEr/b0YL8/2GO3xJEhInFmhKMUnEJQjZumK7KXGFhUy89PrsJWlakBVg==}
 
-  chownr@3.0.0:
-    resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
-    engines: {node: '>=18'}
-
   class-variance-authority@0.7.1:
     resolution: {integrity: sha512-Ka+9Trutv7G8M6WT6SeiRWz792K5qEqIGEGzXKhAE6xOWAY6pPH8U+9IY3oCMv6kqTmLsv7Xh/2w2RigkePMsg==}
 
@@ -8027,10 +8021,6 @@ packages:
   tar-stream@3.2.0:
     resolution: {integrity: sha512-ojzvCvVaNp6aOTFmG7jaRD0meowIAuPc3cMMhSgKiVWws1GyHbGd/xvnyuRKcKlMpt3qvxx6r0hreCNITP9hIg==}
 
-  tar@7.5.24:
-    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
-    engines: {node: '>=18'}
-
   tar@8.2.1:
     resolution: {integrity: sha512-UEFA/1FvBZJDftJjqng+aNGmjCOno9kKg2dpKeXDFwn08CwPCfkPOsVj1ChABiMDs/BMPvRMo11KAsKAxh+C5A==}
     engines: {node: '>=22'}
@@ -8535,10 +8525,6 @@ packages:
 
   yallist@4.0.0:
     resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
-
-  yallist@5.0.0:
-    resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
-    engines: {node: '>=18'}
 
   yjs@13.6.29:
     resolution: {integrity: sha512-kHqDPdltoXH+X4w1lVmMtddE3Oeqq48nM40FD5ojTd8xYhQpzIDcfE2keMSU5bAgRPJBe225WTUdyUgj1DtbiQ==}
@@ -10248,11 +10234,6 @@ snapshots:
       strip-ansi-cjs: strip-ansi@6.0.1
       wrap-ansi: 8.1.0
       wrap-ansi-cjs: wrap-ansi@7.0.0
-
-  '@isaacs/fs-minipass@4.0.1':
-    dependencies:
-      minipass: 7.1.3
-    optional: true
 
   '@isaacs/nonrecursive-glob-match@1.0.3': {}
 
@@ -13123,9 +13104,6 @@ snapshots:
   chownr@1.1.4:
     optional: true
 
-  chownr@3.0.0:
-    optional: true
-
   class-variance-authority@0.7.1:
     dependencies:
       clsx: 2.1.1
@@ -14413,7 +14391,7 @@ snapshots:
     dependencies:
       bindings: 1.5.0
       nan: 2.22.2
-      node-gyp: 11.5.0
+      node-gyp: 11.5.0(patch_hash=ecweklpmvsbhjjkum7cjdixvu4)
       prebuild-install: 7.1.3
     transitivePeerDependencies:
       - supports-color
@@ -15169,7 +15147,7 @@ snapshots:
       fetch-blob: 3.2.0
       formdata-polyfill: 4.0.10
 
-  node-gyp@11.5.0:
+  node-gyp@11.5.0(patch_hash=ecweklpmvsbhjjkum7cjdixvu4):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -15178,7 +15156,7 @@ snapshots:
       nopt: 8.1.0
       proc-log: 5.0.0
       semver: 7.8.5
-      tar: 7.5.24
+      tar: 8.2.1
       tinyglobby: 0.2.17
       which: 5.0.0
     transitivePeerDependencies:
@@ -16312,15 +16290,6 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@7.5.24:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
-    optional: true
-
   tar@8.2.1:
     optional: true
 
@@ -16934,9 +16903,6 @@ snapshots:
   yallist@3.1.1: {}
 
   yallist@4.0.0:
-    optional: true
-
-  yallist@5.0.0:
     optional: true
 
   yjs@13.6.29:

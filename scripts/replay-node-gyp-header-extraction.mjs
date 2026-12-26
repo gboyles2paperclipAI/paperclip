@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import test from "node:test";
 
 const cyclonedxManifest = new URL(
@@ -43,8 +42,7 @@ test("node-gyp's tar extracts Node headers from a file and a download stream", a
       if (mode === "file") {
         await tar.extract({ ...options, file: archive });
       } else {
-        const destination = await tar.extract(options);
-        await pipeline(createReadStream(archive), destination);
+        await tar.extract({ ...options, input: createReadStream(archive) });
       }
 
       assert.equal(await readFile(join(cwd, "include", "node", "node.h"), "utf8"), header);

@@ -78,7 +78,8 @@
   "packageManager": "pnpm@9.15.4",
   "pnpm": {
     "patchedDependencies": {
-      "embedded-postgres@18.1.0-beta.16": "patches/embedded-postgres@18.1.0-beta.16.patch"
+      "embedded-postgres@18.1.0-beta.16": "patches/embedded-postgres@18.1.0-beta.16.patch",
+      "node-gyp@11.5.0": "patches/node-gyp@11.5.0.patch"
     },
     "overrides": {
       "rollup": ">=4.59.0",
@@ -90,7 +91,6 @@
       "zod@>=4.0.0 <4.6.6": "4.6.7",
       "proxy-addr@<2.0.8": "2.0.8",
       "tar@<8.2.1": "8.2.1",
-      "node-gyp@11.5.0>tar": "^7.4.3",
       "sqlite3": "-",
       "react": "^19.2.7",
       "react-dom": "^19.2.7",
