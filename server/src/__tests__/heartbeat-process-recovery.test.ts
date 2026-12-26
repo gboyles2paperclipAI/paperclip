@@ -43,11 +43,14 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { runningProcesses } from "../adapters/index.ts";
+import type { AdapterExecutionContext, AdapterExecutionResult } from "../adapters/types.js";
+import { subscribeCompanyLiveEvents } from "../services/live-events.js";
+import { getRunLogStore } from "../services/run-log-store.js";
 const mockTelemetryClient = vi.hoisted(() => ({ track: vi.fn() }));
 const mockTrackAgentFirstHeartbeat = vi.hoisted(() => vi.fn());
 const mockTerminateLocalService = vi.hoisted(() => vi.fn());
 const mockAdapterExecute = vi.hoisted(() =>
-  vi.fn(async () => ({
+  vi.fn(async (_context: AdapterExecutionContext): Promise<AdapterExecutionResult> => ({
     exitCode: 0,
     signal: null,
     timedOut: false,
@@ -2374,6 +2377,213 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(validationComment).toBeTruthy();
   });
 
+  it.each(["returned", "thrown"])("masks bound secrets in persisted output and %s adapter errors", async (failure) => {
+    const { companyId, agentId, runId } = await seedQueuedIssueRunFixture();
+    const synthetic = "synthetic-bound-value.+[with-symbols]";
+    const mask = "***REDACTED***";
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: "synthetic-output-fixture",
+      provider: "local_encrypted",
+      value: synthetic,
+    });
+    await svc.createBinding({
+      companyId,
+      secretId: secret.id,
+      targetType: "agent",
+      targetId: agentId,
+      configPath: "env.OUTPUT_FIXTURE",
+    });
+    await db.update(agents).set({
+      adapterConfig: {
+        env: { OUTPUT_FIXTURE: { type: "secret_ref", secretId: secret.id, version: "latest" } },
+      },
+    }).where(eq(agents.id, agentId));
+
+    mockAdapterExecute.mockImplementationOnce(async ({ config, onLog }) => {
+      const value = (config.env as Record<string, string>).OUTPUT_FIXTURE;
+      expect(value).toBe(synthetic);
+      await onLog("stdout", `stdout: ${value} ${value}\n`);
+      await onLog("stderr", `stderr: ${value.slice(0, 13)}`);
+      await onLog("stderr", `${value.slice(13)} done\n`);
+      if (failure === "thrown") throw new Error(`failed: ${value}`);
+      return {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        errorMessage: `failed: ${value}`,
+        resultJson: { result: `result: ${value}`, data: [{ text: value }, 42, null] },
+        summary: `summary: ${value}`,
+      };
+    });
+
+    const heartbeat = heartbeatService(db);
+    await heartbeat.resumeQueuedRuns();
+    await waitForRunToSettle(heartbeat, runId, 5_000);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run?.status).toBe("failed");
+    expect(run?.logRef).toBeTruthy();
+    const log = await getRunLogStore().read({ store: "local_file", logRef: run!.logRef! });
+    const logText = log.content.trim().split("\n").map((line) => {
+      return (JSON.parse(line) as { chunk: string }).chunk;
+    }).join("");
+    expect([
+      run?.stdoutExcerpt?.includes(synthetic),
+      run?.stderrExcerpt?.includes(synthetic),
+      run?.error?.includes(synthetic),
+      JSON.stringify(run?.resultJson).includes(synthetic),
+      logText.includes(synthetic),
+    ]).toEqual([false, false, false, false, false]);
+    expect(logText).toContain(`stdout: ${mask} ${mask}`);
+    expect(logText).toContain(`stderr: ${mask} done`);
+    expect(run?.stdoutExcerpt).toContain(`stdout: ${mask} ${mask}`);
+    expect(run?.stderrExcerpt).toContain(`stderr: ${mask} done`);
+    expect(run?.error).toBe(`failed: ${mask}`);
+    if (failure === "returned") {
+      expect(run?.resultJson).toMatchObject({
+        result: `result: ${mask}`,
+        data: [{ text: mask }, 42, null],
+        summary: `summary: ${mask}`,
+      });
+    }
+  });
+
+  it("masks numeric and short bound values without losing result fields", async () => {
+    const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
+    const svc = secretService(db);
+    const env: Record<string, unknown> = {};
+    for (const [key, value] of [["SHORT_FIXTURE", "s"], ["NUMBER_FIXTURE", "59371"]]) {
+      const secret = await svc.create(companyId, { name: key, provider: "local_encrypted", value });
+      await svc.createBinding({
+        companyId,
+        secretId: secret.id,
+        targetType: "agent",
+        targetId: agentId,
+        configPath: `env.${key}`,
+      });
+      env[key] = { type: "secret_ref", secretId: secret.id, version: "latest" };
+    }
+    await db.update(agents).set({ adapterConfig: { env } }).where(eq(agents.id, agentId));
+
+    const mask = "***REDACTED***";
+    const heartbeat = heartbeatService(db);
+    const defaultExecute = mockAdapterExecute.getMockImplementation()!;
+    await mockAdapterExecute.withImplementation(async (context) => {
+      if (context.runId !== runId) return defaultExecute(context);
+      const { config } = context;
+      const resolved = config.env as Record<string, string>;
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        errorMessage: null,
+        summary: `value ${resolved.SHORT_FIXTURE}`,
+        resultJson: {
+          data: [{ value: Number(resolved.NUMBER_FIXTURE), other: 159371 }, true, null],
+          [`a${resolved.SHORT_FIXTURE}b`]: "one",
+          [`a${mask}b`]: "two",
+        },
+      };
+    }, async () => {
+      await heartbeat.resumeQueuedRuns();
+      await waitForRunToSettle(heartbeat, runId, 5_000);
+    });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run?.status).toBe("succeeded");
+    expect.soft(run?.resultJson?.data).toEqual([{ value: mask, other: 159371 }, true, null]);
+    expect.soft(run?.resultJson).toMatchObject({
+      summary: `value ${mask}`,
+      configFreshness: { session: { reset: expect.any(Boolean) } },
+    });
+    expect.soft(run?.resultJson).toMatchObject({
+      [`a${mask}b`]: "two",
+      [`a${mask}b#2`]: "one",
+    });
+  });
+
+  it("masks bound values in adapter progress and invocation metadata before publication", async () => {
+    const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
+    const svc = secretService(db);
+    const synthetic = "synthetic-runtime-bound-value";
+    const secret = await svc.create(companyId, {
+      name: "synthetic-runtime-fixture",
+      provider: "local_encrypted",
+      value: synthetic,
+    });
+    await svc.createBinding({
+      companyId,
+      secretId: secret.id,
+      targetType: "agent",
+      targetId: agentId,
+      configPath: "env.RUNTIME_FIXTURE",
+    });
+    await db.update(agents).set({
+      adapterConfig: {
+        env: { RUNTIME_FIXTURE: { type: "secret_ref", secretId: secret.id, version: "latest" } },
+      },
+    }).where(eq(agents.id, agentId));
+
+    const heartbeat = heartbeatService(db);
+    let snapshot: unknown;
+    const events: Record<string, unknown>[] = [];
+    const unsubscribe = subscribeCompanyLiveEvents(companyId, (event) => {
+      if (event.payload.runId === runId && (
+        event.type === "heartbeat.run.progress" || event.payload.eventType === "adapter.invoke"
+      )) events.push(event.payload);
+    });
+    try {
+      const defaultExecute = mockAdapterExecute.getMockImplementation()!;
+      await mockAdapterExecute.withImplementation(async (context) => {
+        if (context.runId !== runId) return defaultExecute(context);
+        const { config, onMeta, onRuntimeProgress } = context;
+        const value = (config.env as Record<string, string>).RUNTIME_FIXTURE;
+        await onMeta!({
+          adapterType: "test",
+          command: "fixture-command",
+          commandNotes: [`invocation note ${value}`],
+          context: { detail: value },
+        });
+        await onRuntimeProgress!({
+          phase: "adapter_startup",
+          message: `progress ${value}`,
+          currentToolName: `tool ${value}`,
+          lastAssistantSnippet: `snippet ${value}`,
+        });
+        const activeRun = await heartbeat.getRun(runId);
+        snapshot = activeRun && heartbeat.decorateActiveRunStatus(activeRun);
+        await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null };
+      }, async () => {
+        await heartbeat.resumeQueuedRuns();
+        await waitForRunToSettle(heartbeat, runId, 5_000);
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    const mask = "***REDACTED***";
+    const invocation = { commandNotes: [`invocation note ${mask}`], context: { detail: mask } };
+    const [event] = await db.select().from(heartbeatRunEvents).where(and(
+      eq(heartbeatRunEvents.runId, runId),
+      eq(heartbeatRunEvents.eventType, "adapter.invoke"),
+    ));
+    expect.soft(event?.payload).toMatchObject(invocation);
+    expect.soft(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ eventType: "adapter.invoke", payload: expect.objectContaining(invocation) }),
+      expect.objectContaining({
+        message: `progress ${mask}`,
+        currentToolName: `tool ${mask}`,
+        lastAssistantSnippet: `snippet ${mask}`,
+      }),
+    ]));
+    expect.soft(snapshot).toMatchObject({
+      currentStatusMessage: `progress ${mask}`,
+      currentToolName: `tool ${mask}`,
+      lastAssistantSnippet: `snippet ${mask}`,
+    });
+  });
+
   it("blocks before dispatch when a declared secret ref has no binding instead of emitting an opaque setup failure", async () => {
     const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
     const svc = secretService(db);
@@ -2400,7 +2610,9 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     await heartbeat.resumeQueuedRuns();
     await waitForRunToSettle(heartbeat, runId, 5_000);
 
-    expect(mockAdapterExecute).not.toHaveBeenCalled();
+    // Other fixtures can finish dispatching while the shared suite drains.
+    const dispatchedAgent = mockAdapterExecute.mock.calls.some(([context]) => context.agent.id === agentId);
+    expect(dispatchedAgent).toBe(false);
 
     const failedRun = await db
       .select()

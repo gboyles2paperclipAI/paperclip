@@ -428,6 +428,7 @@ type SecretResolutionOptions = {
 };
 
 type ResolveAdapterConfigForRuntimeOptions = {
+  onResolvedSecretValue?: (value: string) => void;
   adapterType?: string | null;
   skipUserSecrets?: boolean;
 };
@@ -3826,6 +3827,7 @@ export function secretService(db: Db) {
       companyId: string,
       envValue: unknown,
       context?: ResolveAdapterConfigContext,
+      onResolvedSecretValue?: (value: string) => void,
     ): Promise<{ env: Record<string, string>; secretKeys: Set<string>; manifest: RuntimeSecretManifestEntry[] }> => {
       const record = asRecord(envValue);
       if (!record) return { env: {} as Record<string, string>, secretKeys: new Set<string>(), manifest: [] };
@@ -3862,6 +3864,7 @@ export function secretService(db: Db) {
                 }
               : undefined,
           );
+          onResolvedSecretValue?.(secretResolution.value);
           resolved[key] = secretResolution.value;
           manifest.push(secretResolution.manifestEntry);
           secretKeys.add(key);
@@ -3883,6 +3886,7 @@ export function secretService(db: Db) {
               : undefined,
           );
           if (secretResolution) {
+            onResolvedSecretValue?.(secretResolution.value);
             resolved[key] = secretResolution.value;
             manifest.push(secretResolution.manifestEntry);
             secretKeys.add(key);
@@ -4263,6 +4267,7 @@ export function secretService(db: Db) {
                     }
                   : undefined,
               );
+              opts?.onResolvedSecretValue?.(secretResolution.value);
               env[key] = secretResolution.value;
               manifest.push(secretResolution.manifestEntry);
               secretKeys.add(key);
@@ -4286,6 +4291,7 @@ export function secretService(db: Db) {
                   : undefined,
               );
               if (secretResolution) {
+                opts?.onResolvedSecretValue?.(secretResolution.value);
                 env[key] = secretResolution.value;
                 manifest.push(secretResolution.manifestEntry);
                 secretKeys.add(key);
@@ -4323,6 +4329,7 @@ export function secretService(db: Db) {
               : undefined,
           );
           if (secretResolution) {
+            opts?.onResolvedSecretValue?.(secretResolution.value);
             resolved[key] = secretResolution.value;
             manifest.push(secretResolution.manifestEntry);
             secretKeys.add(key);
@@ -4340,6 +4347,7 @@ export function secretService(db: Db) {
               }
             : undefined,
         );
+        opts?.onResolvedSecretValue?.(secretResolution.value);
         resolved[key] = secretResolution.value;
         manifest.push(secretResolution.manifestEntry);
         secretKeys.add(key);
