@@ -40,6 +40,9 @@
     "sandbox",
     "daytona"
   ],
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "prebuild": "pnpm -C ../../../.. --filter @paperclipai/plugin-sdk ensure-build-deps",
     "build": "rm -rf dist && tsc",
@@ -50,7 +53,7 @@
     "postpack": "if [ -f package.dev.json ]; then mv package.dev.json package.json; fi"
   },
   "dependencies": {
-    "@daytona/sdk": "^0.205.1"
+    "@daytona/sdk": "^0.234.3"
   },
   "devDependencies": {
     "@types/node": "^24.6.0",
