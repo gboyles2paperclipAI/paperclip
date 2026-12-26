@@ -87,6 +87,26 @@ describe("errorHandler", () => {
     expect(res.__errorContext?.error?.message).toBe("db exploded");
   });
 
+  it("omits failed request bodies without reading their fields", () => {
+    const readValue = vi.fn(() => "synthetic-fixture");
+    const body = {
+      get value() {
+        return readValue();
+      },
+    };
+    const req = { ...makeReq(), method: "POST", originalUrl: "/api/companies/test/secrets", body };
+    const res = makeRes() as Response & { __errorContext?: { reqBody?: unknown } };
+    const next = vi.fn() as unknown as NextFunction;
+
+    errorHandler(new HttpError(500, "simulated write failure"), req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.__errorContext).toBeDefined();
+    expect(res.__errorContext).not.toHaveProperty("reqBody");
+    expect(readValue).not.toHaveBeenCalled();
+    expect(req.body).toBe(body);
+  });
+
   it("records responsible-user denial codes on the active agent run", () => {
     const db = { marker: "db" };
     const req = {

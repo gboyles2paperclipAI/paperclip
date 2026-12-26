@@ -32,11 +32,14 @@ describe("redactSensitive", () => {
     }
   });
 
-  it("does not redact a bare `token` field — pagination cursors and CSRF tokens are not credentials", () => {
-    const out = redactSensitive({ token: "next-page-cursor", limit: 20 }) as Record<string, unknown>;
-
-    expect(out.token).toBe("next-page-cursor");
-    expect(out.limit).toBe(20);
+  it.each(["value", "VaLuE", "clientSeCrEt", "renewalToKeN", "dbPaSsWoRd", "signingKeY",
+    "secret", "token", "password", "key"])("masks %s at the root and inside objects and arrays", (key) => {
+    const sensitive = { [key]: "synthetic-fixture" };
+    const masked = { [key]: "[REDACTED]" };
+    const body = { ...sensitive, nested: sensitive, list: [sensitive], limit: 20 };
+    const output = redactSensitive(body);
+    expect(output).toEqual({ ...masked, nested: masked, list: [masked], limit: 20 });
+    expect(body[key]).toBe("synthetic-fixture");
   });
 
   it("recurses into nested objects and arrays", () => {

@@ -42,7 +42,7 @@ async function createApp(
     jobDeps?: unknown;
     toolDeps?: unknown;
     bridgeDeps?: unknown;
-    captureJsonContext?: (context: unknown, body: unknown) => void;
+    captureJsonContext?: (context: unknown, responseBody: unknown, requestBody: unknown) => void;
   } = {},
 ) {
   const [{ pluginRoutes }, { errorHandler }] = await Promise.all([
@@ -58,10 +58,10 @@ async function createApp(
   const app = express();
   app.use(express.json());
   if (routeOverrides.captureJsonContext) {
-    app.use((_req, res, next) => {
+    app.use((req, res, next) => {
       const originalJson = res.json.bind(res);
       res.json = ((body: unknown) => {
-        routeOverrides.captureJsonContext?.((res as any).__errorContext, body);
+        routeOverrides.captureJsonContext?.((res as any).__errorContext, body, req.body);
         return originalJson(body);
       }) as typeof res.json;
       next();
@@ -847,38 +847,61 @@ describe.sequential("plugin tool and bridge authz", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("attaches worker bridge errors to the HTTP logger context", async () => {
+  it("omits the request body from the failed worker bridge context", async () => {
     readyPlugin();
     const call = vi.fn().mockRejectedValue(new Error("missing source_objects column"));
-    const captured: Array<{ context: any; body: unknown }> = [];
+    const captureJsonContext = vi.fn();
     const { app } = await createApp(boardActor(), {}, {
       bridgeDeps: {
         workerManager: { call },
       },
-      captureJsonContext: (context, body) => {
-        captured.push({ context, body });
-      },
+      captureJsonContext,
     });
 
+    const requestBody = {
+      companyId: companyA,
+      params: {
+        value: "synthetic-value",
+        entries: [{
+          clientSeCrEt: "synthetic-secret",
+          renewalToKeN: "synthetic-token",
+          dbPaSsWoRd: "synthetic-password",
+          signingKeY: "synthetic-key",
+          label: "source objects",
+        }],
+      },
+    };
     const res = await request(app)
       .post(`/api/plugins/${pluginId}/data/source-objects`)
-      .send({ companyId: companyA });
+      .send(requestBody);
 
+    const responseBody = { code: "UNKNOWN", message: "missing source_objects column" };
     expect(res.status).toBe(502);
-    expect(res.body).toMatchObject({
-      code: "UNKNOWN",
-      message: "missing source_objects column",
+    expect(res.body).toEqual(responseBody);
+    expect(call).toHaveBeenCalledWith(pluginId, "getData", {
+      key: "source-objects",
+      companyId: companyA,
+      params: requestBody.params,
+      renderEnvironment: null,
     });
-    expect(captured.at(-1)?.context?.error).toMatchObject({
-      message: "missing source_objects column",
-      details: {
-        pluginId,
-        pluginKey: "paperclip.example",
-        bridgeMethod: "getData",
-        dataKey: "source-objects",
-        bridgeCode: "UNKNOWN",
-      },
-    });
+    expect(captureJsonContext).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        error: expect.objectContaining({
+          message: responseBody.message,
+          details: {
+            pluginId,
+            pluginKey: "paperclip.example",
+            bridgeMethod: "getData",
+            dataKey: "source-objects",
+            bridgeCode: "UNKNOWN",
+            bridgeDetails: undefined,
+          },
+        }),
+      }),
+      expect.objectContaining(responseBody),
+      requestBody,
+    );
+    expect(captureJsonContext.mock.calls[0]?.[0]).not.toHaveProperty("reqBody");
   });
 
   it("rejects manual job triggers for non-admin board users", async () => {

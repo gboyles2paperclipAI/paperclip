@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -126,10 +127,14 @@ async function logRequest(
     if (!match) throw new Error(`No log line for request ${id}`);
     return match;
   }, { timeout: 5_000 });
-  for (const value of [SENTINEL, QUERY_SENTINEL, ERROR_SENTINEL, CLAIM_TOKEN]) {
-    expect.soft(JSON.stringify(props)).not.toContain(value);
-    expect.soft(line).not.toContain(value);
-  }
+  const forbidden = [
+    SENTINEL, SENTINEL.slice(0, 7), SENTINEL.slice(-8),
+    createHash("sha256").update(SENTINEL).digest("hex"),
+    QUERY_SENTINEL, ERROR_SENTINEL, CLAIM_TOKEN,
+  ];
+  const record = JSON.stringify(props);
+  expect(forbidden.some((value) => record.includes(value) || line.includes(value)),
+    "request log contains synthetic sensitive data").toBe(false);
   return props!;
 }
 
@@ -158,6 +163,18 @@ describe("HTTP error log redaction", () => {
     const props = await logRequest("post", CREATE, { value: SENTINEL }, 400);
     expectErrorRecord(props, "POST", "/companies/:companyId/secrets", 400);
   });
+
+  it.each(["value", "clientSeCrEt", "renewalToKeN", "dbPaSsWoRd", "signingKeY"])(
+    "keeps nested %s fields out of logs for rejected secret-create requests",
+    async (key) => {
+      const fixture = { [key]: SENTINEL };
+      const props = await logRequest("post", CREATE, {
+        ...fixture,
+        nested: { entries: [fixture] },
+      }, 400);
+      expectErrorRecord(props, "POST", "/companies/:companyId/secrets", 400);
+    },
+  );
 
   it("T3 drops the body when secret rotation fails", async () => {
     const props = await logRequest("post", `/api/secrets/${ID}/rotate`, { value: SENTINEL }, 500);
