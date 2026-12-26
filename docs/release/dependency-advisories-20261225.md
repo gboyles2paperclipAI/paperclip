@@ -50,3 +50,51 @@ The previous required [Help2day PR Verify run](https://github.com/gboyles2paperc
 stopped at the release-registry and immutable-package guard. The full build,
 workspace typecheck, general tests, and serialized server tests must complete
 in required CI after publication of revision 2.
+
+## node-gyp compatibility exception
+
+The revision after `55007771` keeps tar 8.2.1 on all other workspace
+dependency edges and keeps Daytona's standalone lockfile. The override for
+`node-gyp@11.5.0>tar` restores node-gyp's declared `^7.4.3` range, which
+pnpm 9.15.4 resolves to tar 7.5.24. This optional edge is under
+`@cyclonedx/cyclonedx-npm` to `libxmljs2`.
+
+The OSV npm query reports 22 advisories for tar 7.5.24 and zero for
+8.2.1. 18 findings from the previous workspace tar 7.5.21 baseline
+still apply:
+
+- GHSA-343g-5v7x-x325
+- GHSA-3wwj-8j6r-q339
+- GHSA-4pf9-5fpx-xmr6
+- GHSA-5qxq-cgm8-6j7r
+- GHSA-7c32-79xj-j3jp
+- GHSA-9239-v992-p74f
+- GHSA-9hmx-4f52-v64x
+- GHSA-ffhw-4r4q-5cwv
+- GHSA-gvrf-jx37-rjv5
+- GHSA-hqgx-p3r3-2cfg
+- GHSA-jmj2-9c5q-vw73
+- GHSA-mhqm-9wj8-w7r4
+- GHSA-mpg7-vg3p-wc3m
+- GHSA-p96f-8xj2-g85p
+- GHSA-qv2w-fc3h-pm27
+- GHSA-rgjp-p5j7-w36x
+- GHSA-wpwg-r92p-fjjh
+- GHSA-xm6h-2993-3ch9
+
+OSV reports 4 additional IDs for 7.5.24 compared with 7.5.21:
+
+- GHSA-25mm-r35j-6hgm
+- GHSA-6wwr-g865-f46r
+- GHSA-72fp-85cc-g945
+- GHSA-98v3-7xjr-fg83
+
+On a source build with uncached headers, node-gyp uses tar's asynchronous
+extraction for its downloaded header archive and for an explicitly supplied
+local archive. The download is extracted before the checksum comparison.
+Archive parsing and asynchronous extraction code covered by the findings is
+therefore reachable if an untrusted archive reaches those inputs. The
+header-path filter limits which entries are extracted and still leaves
+tar's parser exposed to archive metadata. The sync-only finding
+(GHSA-25mm-r35j-6hgm) does not apply to node-gyp's async calls. The
+synthetic-header replay checks API compatibility in both extraction modes.

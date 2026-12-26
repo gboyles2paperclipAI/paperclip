@@ -84,6 +84,7 @@ test("dependency override policy preserves fork security pins and frozen upstrea
     // Preserve the proxy-addr advisory fix and the tar 8.2.1 security floor.
     "proxy-addr@<2.0.8": "2.0.8",
     "tar@<8.2.1": "8.2.1",
+    "node-gyp@11.5.0>tar": "^7.4.3",
     // Drops the unused optional drizzle-orm peer that pulled tar 6.2.1 (GHSA-23hp-3jrh-7fpw).
     sqlite3: "-",
     react: "^19.2.7",
