@@ -2473,7 +2473,9 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     await heartbeat.resumeQueuedRuns();
     await waitForRunToSettle(heartbeat, runId, 5_000);
 
-    expect(mockAdapterExecute).not.toHaveBeenCalled();
+    // Other fixtures can finish dispatching while the shared suite drains.
+    const dispatchedAgent = mockAdapterExecute.mock.calls.some(([context]) => context.agent.id === agentId);
+    expect(dispatchedAgent).toBe(false);
 
     const failedRun = await db
       .select()
