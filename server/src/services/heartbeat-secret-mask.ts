@@ -1,9 +1,13 @@
 import { REDACTED_EVENT_VALUE } from "../redaction.js";
 
+type JsonKeySchema = Readonly<Record<string, unknown>>;
+
 export function createHeartbeatSecretMask(values: Iterable<string>) {
+  const rawValues = new Set<string>();
   const literals = new Set<string>();
   for (const value of values) {
     if (!value) continue;
+    rawValues.add(value);
     literals.add(value);
     // Some adapters stream JSON lines containing escaped environment values.
     literals.add(JSON.stringify(value).slice(1, -1));
@@ -15,21 +19,46 @@ export function createHeartbeatSecretMask(values: Iterable<string>) {
 
   const text = (input: string) => pattern ? input.replace(pattern, REDACTED_EVENT_VALUE) : input;
 
-  function jsonValue(value: unknown): unknown {
+  function jsonValue(value: unknown, schema?: unknown): unknown {
     if (typeof value === "string") return text(value);
-    if (Array.isArray(value)) return value.map(jsonValue);
-    if (value !== null && typeof value === "object") {
+    if (value === null || typeof value === "number" || typeof value === "boolean") {
+      return rawValues.has(JSON.stringify(value)) ? REDACTED_EVENT_VALUE : value;
+    }
+    if (Array.isArray(value)) return value.map((child) => jsonValue(child));
+    if (typeof value === "object") {
       const prototype = Object.getPrototypeOf(value);
       if (prototype === Object.prototype || prototype === null) {
-        return Object.fromEntries(Object.entries(value).map(([key, child]) => [text(key), jsonValue(child)]));
+        const reserved = schema && typeof schema === "object" ? schema as JsonKeySchema : undefined;
+        const entries = Object.entries(value).map(([key, child]) => {
+          const declared = reserved !== undefined && Object.hasOwn(reserved, key);
+          return {
+            key,
+            maskedKey: declared ? key : text(key),
+            child,
+            childSchema: declared ? reserved[key] : undefined,
+          };
+        });
+        // Keep existing names in place and give colliding masked names a unique suffix.
+        const usedKeys = new Set(entries.filter(({ key, maskedKey }) => key === maskedKey).map(({ key }) => key));
+        return Object.fromEntries(entries.map(({ key, maskedKey, child, childSchema }) => {
+          let name = maskedKey;
+          if (name !== key) {
+            for (let suffix = 2; usedKeys.has(name); suffix++) name = `${maskedKey}#${suffix}`;
+            usedKeys.add(name);
+          }
+          return [name, jsonValue(child, childSchema)];
+        }));
       }
     }
     return value;
   }
 
-  function record(input: Record<string, unknown> | null): Record<string, unknown> | null {
+  function record(
+    input: Record<string, unknown> | null,
+    keySchema?: JsonKeySchema,
+  ): Record<string, unknown> | null {
     if (!pattern || input === null) return input;
-    return jsonValue(input) as Record<string, unknown>;
+    return jsonValue(input, keySchema) as Record<string, unknown>;
   }
 
   function stream() {

@@ -551,6 +551,50 @@ function isRetryableInteractionContinuationInfrastructureFailure(
   );
 }
 
+// These result keys are part of the server/adapter contract.
+const heartbeatResultKeySchema = {
+  summary: true,
+  result: true,
+  message: true,
+  error: true,
+  errorMessage: true,
+  model: true,
+  modelProfile: true,
+  configFreshness: true,
+  configurationIncomplete: true,
+  workspaceValidation: true,
+  errorFamily: true,
+  retryNotBefore: true,
+  transientRetryNotBefore: true,
+  providerQuotaRetryNotBefore: true,
+  stopReason: true,
+  effectiveTimeoutSec: true,
+  effectiveTimeoutMs: true,
+  timeoutConfigured: true,
+  timeoutSource: true,
+  timeoutFired: true,
+  total_cost_usd: true,
+  cost_usd: true,
+  costUsd: true,
+  unmanagedBackgroundTask: true,
+  nextAction: true,
+  stdout: true,
+  stderr: true,
+};
+
+const adapterInvocationKeySchema = {
+  adapterType: true,
+  command: true,
+  cwd: true,
+  commandArgs: true,
+  commandNotes: true,
+  env: true,
+  prompt: true,
+  promptMetrics: true,
+  context: true,
+  modelProfile: true,
+};
+
 function mergeAdapterRecoveryMetadata(input: {
   resultJson: Record<string, unknown> | null | undefined;
   errorFamily?: string | null;
@@ -13842,15 +13886,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
         }
         const modelProfileMetadata = modelProfileRunMetadata(modelProfileApplication);
+        // Apply key-based redaction before exact masking can rename adapter keys.
+        const payload = redactEventPayload({
+          ...(meta as unknown as Record<string, unknown>),
+          ...(modelProfileMetadata ? { modelProfile: modelProfileMetadata } : {}),
+        });
         await appendRunEvent(currentRun, seq++, {
           eventType: "adapter.invoke",
           stream: "system",
           level: "info",
           message: "adapter invocation",
-          payload: {
-            ...(meta as unknown as Record<string, unknown>),
-            ...(modelProfileMetadata ? { modelProfile: modelProfileMetadata } : {}),
-          },
+          payload: secretMask.record(payload, {
+            ...adapterInvocationKeySchema,
+            modelProfile: modelProfileMetadata ?? true,
+          }) ?? undefined,
         });
       };
 
@@ -14074,7 +14123,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           onLog,
           onMeta: onAdapterMeta,
           onRuntimeProgress: async (progress) => {
-            await recordCurrentHeartbeatRunRuntimeProgress(run, progress, issueId);
+            await recordCurrentHeartbeatRunRuntimeProgress(run, {
+              ...progress,
+              message: secretMask.text(progress.message),
+              currentToolName: progress.currentToolName == null
+                ? progress.currentToolName
+                : secretMask.text(progress.currentToolName),
+              lastAssistantSnippet: progress.lastAssistantSnippet == null
+                ? progress.lastAssistantSnippet
+                : secretMask.text(progress.lastAssistantSnippet),
+            }, issueId);
           },
           onSpawn: async (meta) => {
             await persistRunProcessMetadata(run.id, {
@@ -14288,7 +14346,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           errorMessage: runErrorMessage,
         }),
         adapterResult.summary ?? null,
-      ));
+      ), {
+        ...heartbeatResultKeySchema,
+        configFreshness: configFreshnessResultMetadata,
+        modelProfile: modelProfileRunMetadata(modelProfileApplication) ?? true,
+      });
 
       const persistedRunWrite = await setRunStatusIfRunning(run.id, status, {
         finishedAt: new Date(),
@@ -14542,7 +14604,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           errorCode: failureErrorCode,
           errorMessage: message,
           resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson ?? null,
-        })),
+        }), heartbeatResultKeySchema),
         stdoutExcerpt,
         stderrExcerpt,
         logBytes: logSummary?.bytes,
