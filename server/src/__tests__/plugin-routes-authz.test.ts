@@ -847,7 +847,7 @@ describe.sequential("plugin tool and bridge authz", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("masks request fields in the failed worker bridge context", async () => {
+  it("omits the request body from the failed worker bridge context", async () => {
     readyPlugin();
     const call = vi.fn().mockRejectedValue(new Error("missing source_objects column"));
     const captureJsonContext = vi.fn();
@@ -897,23 +897,11 @@ describe.sequential("plugin tool and bridge authz", () => {
             bridgeDetails: undefined,
           },
         }),
-        reqBody: {
-          companyId: companyA,
-          params: {
-            value: "[REDACTED]",
-            entries: [{
-              clientSeCrEt: "[REDACTED]",
-              renewalToKeN: "[REDACTED]",
-              dbPaSsWoRd: "[REDACTED]",
-              signingKeY: "[REDACTED]",
-              label: "source objects",
-            }],
-          },
-        },
       }),
       expect.objectContaining(responseBody),
       requestBody,
     );
+    expect(captureJsonContext.mock.calls[0]?.[0]).not.toHaveProperty("reqBody");
   });
 
   it("rejects manual job triggers for non-admin board users", async () => {
