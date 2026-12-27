@@ -19,7 +19,7 @@ set `PAPERCLIP_AGENT_JWT_ENABLE_LEGACY_FALLBACK=true`; setting
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22.15+ (22.x) or 24+
 - pnpm 9+
 
 ## Dependency Lockfile Policy
