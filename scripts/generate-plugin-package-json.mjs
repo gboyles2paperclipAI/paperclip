@@ -31,6 +31,7 @@ const publishPackageJson = {
   bugs: packageJson.bugs,
   repository: packageJson.repository,
   type: packageJson.type,
+  engines: packageJson.engines,
   exports: publishConfig.exports ?? packageJson.exports,
   main: publishConfig.main,
   types: publishConfig.types,
