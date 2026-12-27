@@ -1,8 +1,7 @@
-// Copy HTTP error payloads while masking credential fields and inline env
+// Copy HTTP log payloads while masking credential fields and inline env
 // bindings. Cap recursion so a cycle cannot pin the logger.
 
 const SENSITIVE_KEYS = new Set<string>([
-  "value",
   "password",
   "currentpassword",
   "newpassword",
@@ -44,7 +43,6 @@ const SENSITIVE_KEYS = new Set<string>([
   "x-openclaw-token",
 ]);
 
-const SENSITIVE_SUFFIX = /(?:secret|token|password|key)$/;
 const MAX_DEPTH = 6;
 const REDACTED = "[REDACTED]";
 
@@ -63,12 +61,16 @@ function walk(value: unknown, depth: number, parentKey?: string): unknown {
   const out: Record<string, unknown> = {};
   const entries = value as Record<string, unknown>;
   const legacyEnvMap = (parentKey === "env" || parentKey === "envvars") && isPlainObject(entries);
+  // Gateway adapters also accept a legacy token field in their config.
+  const gatewayConfig = parentKey === "adapterconfig" || parentKey === "agentdefaultspayload";
   for (const [key, entry] of Object.entries(entries)) {
     const lowerKey = key.toLowerCase();
+    const inlineValue = (entries.type === "plain" && key === "value") ||
+      (legacyEnvMap && typeof entry === "string");
     if (
       SENSITIVE_KEYS.has(lowerKey) ||
-      SENSITIVE_SUFFIX.test(lowerKey) ||
-      (legacyEnvMap && typeof entry === "string" && depth < MAX_DEPTH)
+      (gatewayConfig && lowerKey === "token") ||
+      (inlineValue && depth < MAX_DEPTH)
     ) {
       out[key] = REDACTED;
       continue;
