@@ -14218,6 +14218,8 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         usageBasis: adapterResult.usageBasis ?? null,
       });
       const normalizedUsage = sessionUsageResolution.normalizedUsage;
+      const { stopReason: adapterStopReason, ...adapterResultFields } = parseObject(adapterResult.resultJson) ?? {};
+      const normalizedAdapterStopReason = normalizeMaxTurnStopReason(adapterStopReason);
       const adapterErrorMessage = adapterResult.errorMessage == null
         ? adapterResult.errorMessage
         : secretMask.text(adapterResult.errorMessage);
@@ -14299,7 +14301,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           : null;
 
       const maskedAdapterResultJson = mergeHeartbeatRunResultJson(
-        secretMask.record(parseObject(adapterResult.resultJson)),
+        secretMask.record(adapterResultFields),
         adapterResult.summary == null ? null : secretMask.text(adapterResult.summary),
       );
       const persistedResultJson = mergeRunStopMetadataForAgent(agent, outcome, {
@@ -14307,6 +14309,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           mergeAdapterRecoveryMetadata({
             resultJson: {
               ...(maskedAdapterResultJson ?? {}),
+              ...(normalizedAdapterStopReason ? { stopReason: normalizedAdapterStopReason } : {}),
               configFreshness: configFreshnessResultMetadata,
             },
             errorFamily: adapterResult.errorFamily ?? null,

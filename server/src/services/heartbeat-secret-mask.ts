@@ -2,6 +2,10 @@ import { REDACTED_EVENT_VALUE } from "../redaction.js";
 
 type JsonKeySchema = Readonly<Record<string, unknown>>;
 
+const MAX_DECODED_JSON_DEPTH = 2;
+const MAX_DECODED_JSON_BYTES = 64 * 1024;
+const JSON_VALUE_TOKEN = /"(?:[^"\\]|\\.)*"|[{}\[\]]|-?\d[\d.eE+-]*|true|false|null/g;
+
 export function createHeartbeatSecretMask(values: Iterable<string>) {
   const rawValues = new Set<string>();
   const literals = new Set<string>();
@@ -24,53 +28,35 @@ export function createHeartbeatSecretMask(values: Iterable<string>) {
     return false;
   };
 
-  const jsonStringTokenPattern = /"(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|[^"\\])*"/g;
-
-  function decodedContainsRawValue(input: string): boolean {
+  function shouldMaskDecodedJson(input: string, depth = 0): boolean {
     if (!input.includes("\\")) return false;
+    if (depth > MAX_DECODED_JSON_DEPTH || Buffer.byteLength(input) > MAX_DECODED_JSON_BYTES) return true;
 
-    const seen = new Set<string>();
-    const inspect = (value: unknown, depth: number): boolean => {
-      if (depth > 2) return false;
-      if (typeof value === "string") {
-        if (containsRawValue(value)) return true;
-        if (!value.includes("\\")) return false;
-        return inspectJson(value, depth + 1);
-      }
-      if (Array.isArray(value)) return value.some((child) => inspect(child, depth + 1));
-      if (value !== null && typeof value === "object") {
-        return Object.values(value).some((child) => inspect(child, depth + 1));
-      }
-      return false;
-    };
-
-    const inspectJson = (candidate: string, depth: number): boolean => {
-      const key = `${depth}:${candidate}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-
-      try {
-        return inspect(JSON.parse(candidate) as unknown, depth);
-      } catch {
-        for (const token of candidate.matchAll(jsonStringTokenPattern)) {
-          try {
-            if (inspect(JSON.parse(token[0]) as unknown, depth)) return true;
-          } catch {
-            // Ignore malformed tokens and continue checking the remaining line.
-          }
+    try {
+      JSON.parse(input);
+      // Inspect the original tokens so duplicate keys cannot hide earlier values.
+      for (const [token] of input.matchAll(JSON_VALUE_TOKEN)) {
+        if (token === "}" || token === "]") {
+          depth--;
+          continue;
         }
-        return false;
+        if (depth > MAX_DECODED_JSON_DEPTH) return true;
+        if (token === "{" || token === "[") depth++;
+        if (token.startsWith('"')) {
+          const decoded = JSON.parse(token) as string;
+          if (containsRawValue(decoded) || shouldMaskDecodedJson(decoded, depth + 1)) return true;
+        }
       }
-    };
-
-    return inspectJson(input, 0);
+    } catch {
+      return true;
+    }
+    return false;
   }
 
   const text = (input: string) => {
     if (!pattern) return input;
-    // A decoded match means the entire line or field is unsafe. Keep the
-    // original shape out of the sink instead of re-serializing it.
-    if (decodedContainsRawValue(input)) return REDACTED_EVENT_VALUE;
+    // A decoded match or incomplete inspection makes the entire field unsafe.
+    if (shouldMaskDecodedJson(input)) return REDACTED_EVENT_VALUE;
     return input.replace(pattern, REDACTED_EVENT_VALUE);
   };
 

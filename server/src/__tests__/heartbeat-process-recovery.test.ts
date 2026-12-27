@@ -2448,6 +2448,96 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     }
   });
 
+  it("masks the whole field when decoded-JSON inspection is incomplete", async () => {
+    const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
+    const synthetic = "fictional-decoded-fixture";
+    const escaped = synthetic.replace("f", "\\u0066");
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: "synthetic-json-fixture",
+      provider: "local_encrypted",
+      value: synthetic,
+    });
+    await svc.createBinding({ companyId, secretId: secret.id, targetType: "agent", targetId: agentId, configPath: "env.FIXTURE" });
+    await db.update(agents).set({
+      adapterConfig: { env: { FIXTURE: { type: "secret_ref", secretId: secret.id, version: "latest" } } },
+    }).where(eq(agents.id, agentId));
+
+    const sizedBase = '{"key":"\\u0062","padding":"\u00e9 ';
+    const sizedSuffix = '"}';
+    const paddingBytes = 64 * 1024 + 1 - Buffer.byteLength(sizedBase + sizedSuffix);
+    const fields = {
+      decodedKey: JSON.stringify(`{"${escaped}":"ok"}`),
+      overDepth: '{"level1":{"level2":{"level3":"\\u0062"}}}',
+      overSize: sizedBase + "x ".repeat(Math.ceil(paddingBytes / 2)).slice(0, paddingBytes) + sizedSuffix,
+      malformed: `{"key":"${escaped}`,
+    };
+    const heartbeat = heartbeatService(db);
+    const defaultExecute = mockAdapterExecute.getMockImplementation()!;
+    await mockAdapterExecute.withImplementation(async (context) => {
+      if (context.runId !== runId) return defaultExecute(context);
+      for (const field of Object.values(fields)) await context.onLog("stdout", `${field}\n`);
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+      return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, resultJson: fields };
+    }, async () => {
+      await heartbeat.resumeQueuedRuns();
+      await waitForRunToSettle(heartbeat, runId, 5_000);
+    });
+
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run?.status).toBe("succeeded");
+    expect(run?.logRef).toBeTruthy();
+    const log = await getRunLogStore().read({ store: "local_file", logRef: run!.logRef! });
+    const entries = log.content.trim().split("\n").map((line) => {
+      return JSON.parse(line) as { stream: string; chunk: string };
+    });
+    const logText = entries.map(({ chunk }) => chunk).join("");
+    const stdout = entries.filter(({ stream }) => stream === "stdout").slice(-Object.keys(fields).length);
+    const mask = "***REDACTED***";
+    for (const key of Object.keys(fields)) {
+      expect.soft(run?.resultJson?.[key] === mask, key).toBe(true);
+    }
+    expect.soft(stdout.map(({ chunk }) => chunk === `${mask}\n`)).toEqual(Object.keys(fields).map(() => true));
+    for (const fixture of [synthetic, escaped]) {
+      expect.soft(logText.includes(fixture)).toBe(false);
+      expect.soft(JSON.stringify(run?.resultJson).includes(fixture)).toBe(false);
+    }
+  });
+
+  it("persists the normalized stopReason exactly when a binding overlaps it", async () => {
+    const { companyId, agentId, runId } = await seedQueuedIssueRunFixture();
+    const svc = secretService(db);
+    const secret = await svc.create(companyId, {
+      name: "synthetic-stop-fixture",
+      provider: "local_encrypted",
+      value: "exhausted",
+    });
+    await svc.createBinding({ companyId, secretId: secret.id, targetType: "agent", targetId: agentId, configPath: "env.FIXTURE" });
+    await db.update(agents).set({
+      adapterConfig: { env: { FIXTURE: { type: "secret_ref", secretId: secret.id, version: "latest" } } },
+    }).where(eq(agents.id, agentId));
+
+    const heartbeat = heartbeatService(db);
+    const defaultExecute = mockAdapterExecute.getMockImplementation()!;
+    await mockAdapterExecute.withImplementation(async (context) => {
+      if (context.runId !== runId) return defaultExecute(context);
+      return {
+        exitCode: 1,
+        signal: null,
+        timedOut: false,
+        errorMessage: "Adapter stopped",
+        resultJson: { stopReason: "turn_limit_exhausted" },
+      };
+    }, async () => {
+      await heartbeat.resumeQueuedRuns();
+      await waitForRunToSettle(heartbeat, runId, 5_000);
+    });
+
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run?.resultJson?.stopReason).toBe("max_turns_exhausted");
+    expect(typeof run?.resultJson?.stopReason).toBe("string");
+  });
+
   it("masks numeric and short bound values without losing result fields", async () => {
     const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
     const svc = secretService(db);
