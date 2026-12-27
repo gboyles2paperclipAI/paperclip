@@ -17,7 +17,62 @@ export function createHeartbeatSecretMask(values: Iterable<string>) {
     ? new RegExp(ordered.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
     : null;
 
-  const text = (input: string) => pattern ? input.replace(pattern, REDACTED_EVENT_VALUE) : input;
+  const containsRawValue = (input: string) => {
+    for (const value of rawValues) {
+      if (input.includes(value)) return true;
+    }
+    return false;
+  };
+
+  const jsonStringTokenPattern = /"(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|[^"\\])*"/g;
+
+  function decodedContainsRawValue(input: string): boolean {
+    if (!input.includes("\\")) return false;
+
+    const seen = new Set<string>();
+    const inspect = (value: unknown, depth: number): boolean => {
+      if (depth > 2) return false;
+      if (typeof value === "string") {
+        if (containsRawValue(value)) return true;
+        if (!value.includes("\\")) return false;
+        return inspectJson(value, depth + 1);
+      }
+      if (Array.isArray(value)) return value.some((child) => inspect(child, depth + 1));
+      if (value !== null && typeof value === "object") {
+        return Object.values(value).some((child) => inspect(child, depth + 1));
+      }
+      return false;
+    };
+
+    const inspectJson = (candidate: string, depth: number): boolean => {
+      const key = `${depth}:${candidate}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+
+      try {
+        return inspect(JSON.parse(candidate) as unknown, depth);
+      } catch {
+        for (const token of candidate.matchAll(jsonStringTokenPattern)) {
+          try {
+            if (inspect(JSON.parse(token[0]) as unknown, depth)) return true;
+          } catch {
+            // Ignore malformed tokens and continue checking the remaining line.
+          }
+        }
+        return false;
+      }
+    };
+
+    return inspectJson(input, 0);
+  }
+
+  const text = (input: string) => {
+    if (!pattern) return input;
+    // A decoded match means the entire line or field is unsafe. Keep the
+    // original shape out of the sink instead of re-serializing it.
+    if (decodedContainsRawValue(input)) return REDACTED_EVENT_VALUE;
+    return input.replace(pattern, REDACTED_EVENT_VALUE);
+  };
 
   function jsonValue(value: unknown, schema?: unknown): unknown {
     if (typeof value === "string") return text(value);
@@ -67,30 +122,9 @@ export function createHeartbeatSecretMask(values: Iterable<string>) {
       push(chunk: string): string {
         if (!pattern) return chunk;
         const input = pending + chunk;
-        // Hold only the trailing text that could complete a match in the next chunk.
-        let cutoff = input.length;
-        for (const value of ordered) {
-          const first = value.charAt(0);
-          const earliest = Math.max(0, input.length - value.length + 1);
-          for (let start = input.indexOf(first, earliest); start >= 0 && start < cutoff;
-            start = input.indexOf(first, start + 1)) {
-            if (value.startsWith(input.slice(start))) {
-              cutoff = start;
-              break;
-            }
-          }
-        }
-
-        let emitted = "";
-        let cursor = 0;
-        for (const match of input.matchAll(pattern)) {
-          if (match.index >= cutoff) break;
-          emitted += input.slice(cursor, match.index) + REDACTED_EVENT_VALUE;
-          cursor = match.index + match[0].length;
-        }
-        cutoff = Math.max(cursor, cutoff);
-        pending = input.slice(cutoff);
-        return emitted + input.slice(cursor, cutoff);
+        const lines = input.split("\n");
+        pending = lines.pop() ?? "";
+        return lines.map((line) => `${text(line)}\n`).join("");
       },
       drain(): string {
         const output = text(pending);

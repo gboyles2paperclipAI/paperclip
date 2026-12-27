@@ -551,37 +551,6 @@ function isRetryableInteractionContinuationInfrastructureFailure(
   );
 }
 
-// These result keys are part of the server/adapter contract.
-const heartbeatResultKeySchema = {
-  summary: true,
-  result: true,
-  message: true,
-  error: true,
-  errorMessage: true,
-  model: true,
-  modelProfile: true,
-  configFreshness: true,
-  configurationIncomplete: true,
-  workspaceValidation: true,
-  errorFamily: true,
-  retryNotBefore: true,
-  transientRetryNotBefore: true,
-  providerQuotaRetryNotBefore: true,
-  stopReason: true,
-  effectiveTimeoutSec: true,
-  effectiveTimeoutMs: true,
-  timeoutConfigured: true,
-  timeoutSource: true,
-  timeoutFired: true,
-  total_cost_usd: true,
-  cost_usd: true,
-  costUsd: true,
-  unmanagedBackgroundTask: true,
-  nextAction: true,
-  stdout: true,
-  stderr: true,
-};
-
 const adapterInvocationKeySchema = {
   adapterType: true,
   command: true,
@@ -14329,27 +14298,24 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             } as Record<string, unknown>)
           : null;
 
-      const persistedResultJson = secretMask.record(mergeHeartbeatRunResultJson(
-        mergeRunStopMetadataForAgent(agent, outcome, {
-          resultJson: mergeModelProfileRunMetadata(
-            mergeAdapterRecoveryMetadata({
-              resultJson: {
-                ...parseObject(adapterResult.resultJson),
-                configFreshness: configFreshnessResultMetadata,
-              },
-              errorFamily: adapterResult.errorFamily ?? null,
-              retryNotBefore: adapterResult.retryNotBefore ?? null,
-            }),
-            modelProfileApplication,
-          ),
-          errorCode: runErrorCode,
-          errorMessage: runErrorMessage,
-        }),
-        adapterResult.summary ?? null,
-      ), {
-        ...heartbeatResultKeySchema,
-        configFreshness: configFreshnessResultMetadata,
-        modelProfile: modelProfileRunMetadata(modelProfileApplication) ?? true,
+      const maskedAdapterResultJson = mergeHeartbeatRunResultJson(
+        secretMask.record(parseObject(adapterResult.resultJson)),
+        adapterResult.summary == null ? null : secretMask.text(adapterResult.summary),
+      );
+      const persistedResultJson = mergeRunStopMetadataForAgent(agent, outcome, {
+        resultJson: mergeModelProfileRunMetadata(
+          mergeAdapterRecoveryMetadata({
+            resultJson: {
+              ...(maskedAdapterResultJson ?? {}),
+              configFreshness: configFreshnessResultMetadata,
+            },
+            errorFamily: adapterResult.errorFamily ?? null,
+            retryNotBefore: adapterResult.retryNotBefore ?? null,
+          }),
+          modelProfileApplication,
+        ),
+        errorCode: runErrorCode,
+        errorMessage: runErrorMessage,
       });
 
       const persistedRunWrite = await setRunStatusIfRunning(run.id, status, {
@@ -14600,11 +14566,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         error: message,
         errorCode: failureErrorCode,
         finishedAt: new Date(),
-        resultJson: secretMask.record(mergeRunStopMetadataForAgent(agent, "failed", {
+        resultJson: mergeRunStopMetadataForAgent(agent, "failed", {
           errorCode: failureErrorCode,
           errorMessage: message,
           resultJson: workspaceValidationFailure?.resultJson ?? configurationIncompleteFailure?.resultJson ?? null,
-        }), heartbeatResultKeySchema),
+        }),
         stdoutExcerpt,
         stderrExcerpt,
         logBytes: logSummary?.bytes,
@@ -14729,12 +14695,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             errorCode: setupFailureErrorCode,
             finishedAt: new Date(),
             ...(setupFailureAgent ? {
-              resultJson: setupSecretMask.record(mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
+              resultJson: mergeRunStopMetadataForAgent(setupFailureAgent, "failed", {
                 errorCode: setupFailureErrorCode,
                 errorMessage: message,
                 resultJson:
                   workspaceValidationSetupFailure?.resultJson ?? configurationIncompleteSetupFailure?.resultJson ?? null,
-              })),
+              }),
             } : {}),
           }).catch(() => ({ run: null, updated: false as const }));
           if (!setupFailureWrite.updated) {

@@ -2463,9 +2463,10 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       });
       env[key] = { type: "secret_ref", secretId: secret.id, version: "latest" };
     }
-    await db.update(agents).set({ adapterConfig: { env } }).where(eq(agents.id, agentId));
+    await db.update(agents).set({ adapterConfig: { env, timeoutSec: 30 } }).where(eq(agents.id, agentId));
 
     const mask = "***REDACTED***";
+    const retryNotBefore = "2026-03-19T01:02:03.000Z";
     const heartbeat = heartbeatService(db);
     const defaultExecute = mockAdapterExecute.getMockImplementation()!;
     await mockAdapterExecute.withImplementation(async (context) => {
@@ -2484,6 +2485,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
           [`a${resolved.SHORT_FIXTURE}b`]: "one",
           [`a${mask}b`]: "two",
         },
+        errorFamily: "provider_quota",
+        retryNotBefore,
       };
     }, async () => {
       await heartbeat.resumeQueuedRuns();
@@ -2500,6 +2503,18 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       [`a${mask}b`]: "two",
       [`a${mask}b#2`]: "one",
     });
+    expect.soft(run?.resultJson).toMatchObject({
+      effectiveTimeoutSec: 30,
+      timeoutConfigured: true,
+      timeoutFired: false,
+      errorFamily: "provider_quota",
+      retryNotBefore,
+      transientRetryNotBefore: retryNotBefore,
+      providerQuotaRetryNotBefore: retryNotBefore,
+    });
+    expect(typeof run?.resultJson?.effectiveTimeoutSec).toBe("number");
+    expect(typeof run?.resultJson?.timeoutConfigured).toBe("boolean");
+    expect(typeof run?.resultJson?.retryNotBefore).toBe("string");
   });
 
   it("masks bound values in adapter progress and invocation metadata before publication", async () => {

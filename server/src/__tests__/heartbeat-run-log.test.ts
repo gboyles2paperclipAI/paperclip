@@ -101,18 +101,41 @@ describe("heartbeat run secret masking", () => {
   it("masks overlapping bound values when a longer match spans chunks", () => {
     const mask = createHeartbeatSecretMask(["fictional", "fictional-value"]).stream();
 
-    expect(mask.push("stdout fictional")).toBe("stdout ");
-    expect(mask.push("-value and fic")).toBe("***REDACTED*** and ");
-    expect(mask.drain()).toBe("fic");
+    expect(mask.push("stdout fic")).toBe("");
+    expect(mask.push("tional-value and fic\n")).toBe("stdout ***REDACTED*** and fic\n");
+    expect(mask.drain()).toBe("");
   });
 
-  it("masks JSON-escaped text and keeps adjacent output", () => {
+  it("fails closed for JSON-escaped text", () => {
     const value = 'fictional "value"\nwith newline';
     const mask = createHeartbeatSecretMask([value, ""]).stream();
 
-    expect(mask.push(JSON.stringify({ text: value, count: 2 }))).toBe(
-      '{"text":"***REDACTED***","count":2}',
-    );
+    expect(mask.push(`${JSON.stringify({ text: value, count: 2 })}\n`)).toBe("***REDACTED***\n");
     expect(mask.drain()).toBe("");
+  });
+
+  it("fails closed for unicode, slash, split-line, and nested escaped JSON", () => {
+    const unicodeValue = "synthetic unicode bound value";
+    const unicodeEscaped = [...unicodeValue]
+      .map((character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+    const slashValue = "synthetic/bound/value";
+    const mask = createHeartbeatSecretMask([unicodeValue, slashValue]);
+
+    expect(mask.text(`{"value":"${unicodeEscaped}"}`)).toBe("***REDACTED***");
+    expect(mask.text('{"value":"synthetic\\/bound\\/value"}')).toBe("***REDACTED***");
+
+    const stream = mask.stream();
+    const splitLine = `{"value":"${unicodeEscaped}"}\n`;
+    const splitAt = Math.floor(splitLine.length / 2);
+    expect(stream.push(splitLine.slice(0, splitAt))).toBe("");
+    expect(stream.push(splitLine.slice(splitAt))).toBe("***REDACTED***\n");
+    expect(stream.drain()).toBe("");
+
+    const nestedJson = JSON.stringify({ nested: unicodeValue });
+    const nestedEscapedJson = nestedJson.replace(unicodeValue, unicodeEscaped);
+    expect(mask.record({ result_json: nestedEscapedJson })).toEqual({
+      result_json: "***REDACTED***",
+    });
   });
 });
